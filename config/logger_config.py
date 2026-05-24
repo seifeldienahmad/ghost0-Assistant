@@ -1,5 +1,8 @@
 """
 Logging configuration for ghost0
+
+Author: 0xdaphantom
+Version: 1.1
 """
 import logging
 import logging.handlers
@@ -56,7 +59,7 @@ def get_logger(name: str) -> logging.Logger:
     )
     file_handler.setFormatter(file_format)
     
-    logger.addHandler(console_handler)
+    # logger.addHandler(console_handler)  # Commented out to prevent console output
     logger.addHandler(file_handler)
     
     return logger

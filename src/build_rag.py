@@ -1,5 +1,8 @@
 """
 RAG database builder for ghost0 - ingests writeups and security documents.
+
+Author: 0xdaphantom
+Version: 1.1
 """
 import os
 import json
@@ -10,7 +13,7 @@ from dotenv import load_dotenv
 from langchain_ollama import OllamaEmbeddings
 from langchain_chroma import Chroma
 
-from logger_config import get_logger
+from config.logger_config import get_logger
 
 load_dotenv()
 
@@ -31,10 +34,10 @@ def load_documents() -> List[str]:
     texts = []
     
     if not os.path.exists(WRITEUPS_DIR):
-        logger.error(f"Writeups directory not found: {WRITEUPS_DIR}")
+        print(f"Writeups directory not found: {WRITEUPS_DIR}")
         return texts
     
-    logger.info(f"Loading documents from {WRITEUPS_DIR}...")
+    print(f"Loading documents from {WRITEUPS_DIR}...")
     
     file_count = 0
     error_count = 0
@@ -57,14 +60,14 @@ def load_documents() -> List[str]:
             
             except IOError as e:
                 error_count += 1
-                logger.warning(f"Failed to read {path}: {e}")
+                print(f"Failed to read {path}: {e}")
                 continue
             except Exception as e:
                 error_count += 1
-                logger.error(f"Unexpected error reading {path}: {e}")
+                print(f"Unexpected error reading {path}: {e}")
                 continue
     
-    logger.info(f"Loaded {file_count} documents ({error_count} errors)")
+    print(f"Loaded {file_count} documents ({error_count} errors)")
     return texts
 
 
@@ -76,14 +79,14 @@ def build_database(texts: List[str]) -> None:
         texts: List of document texts
     """
     if not texts:
-        logger.error("No documents to process")
+        print("No documents to process")
         return
     
     try:
-        logger.info(f"Initializing embeddings with model: {EMBEDDING_MODEL}")
+        print(f"Initializing embeddings with model: {EMBEDDING_MODEL}")
         embeddings = OllamaEmbeddings(model=EMBEDDING_MODEL)
         
-        logger.info(f"Creating Chroma database at {RAG_DB_PATH}")
+        print(f"Creating Chroma database at {RAG_DB_PATH}")
         db = Chroma.from_texts(
             texts,
             embeddings,
@@ -92,33 +95,32 @@ def build_database(texts: List[str]) -> None:
         
         # Verify database
         count = db._collection.count()
-        logger.info(f"RAG database successfully built with {count} units")
+        print(f"RAG database successfully built with {count} units")
         
         print(f"[+] RAG database built successfully!")
         print(f"[+] Location: {RAG_DB_PATH}")
         print(f"[+] Units ingested: {count}")
     
     except Exception as e:
-        logger.error(f"Database building failed: {e}")
+        print(logger.error(f"Database building failed: {e}"))
         raise
 
 
 if __name__ == "__main__":
-    logger.info("=" * 50)
-    logger.info("ghost0 RAG Database Builder")
-    logger.info("=" * 50)
+    print("=" * 50)
+    print("ghost0 RAG Database Builder")
+    print("=" * 50)
     
     try:
         documents = load_documents()
         
         if not documents:
-            logger.error("No documents loaded, exiting")
+            print("No documents loaded, exiting")
             exit(1)
         
         build_database(documents)
-        logger.info("Build complete!")
-    
+        print("Build complete!")
     except Exception as e:
-        logger.error(f"Build failed: {e}")
+        print(f"Build failed: {e}")
         exit(1)
 

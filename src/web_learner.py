@@ -1,5 +1,8 @@
 """
 Web learning module for ghost0 - discovers and ingests security knowledge from the web.
+
+Author: 0xdaphantom
+Version: 1.1
 """
 import requests
 import json
@@ -11,8 +14,8 @@ from bs4 import BeautifulSoup
 from dotenv import load_dotenv
 from ddgs import DDGS
 
-from knowledge_engine import score_content, store_payloads, detect_payloads
-from logger_config import get_logger
+from src.knowledge_engine import score_content, store_payloads, detect_payloads
+from config.logger_config import get_logger
 
 load_dotenv()
 

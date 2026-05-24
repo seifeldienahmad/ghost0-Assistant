@@ -84,7 +84,7 @@ echo ""
 echo "To start:"
 echo "  1. Activate venv: source venv/bin/activate"
 echo "  2. Start Ollama: ollama serve (in another terminal)"
-echo "  3. Run ghost0: python3 ghost0.py"
+echo "  3. Run ghost0: python3 -m src.ghost0"
 echo ""
 echo "Optional: Edit .env to customize Ollama host, logging, or database paths"
 

@@ -1,5 +1,8 @@
 """
 Attack engine module for ghost0 - builds attack chains, fetches CVEs, and tracks attack state.
+
+Author: 0xdaphantom
+Version: 1.1
 """
 import re
 import json
@@ -12,7 +15,7 @@ from typing import Dict, List, Optional
 import os
 from dotenv import load_dotenv
 
-from logger_config import get_logger
+from config.logger_config import get_logger
 
 load_dotenv()
 

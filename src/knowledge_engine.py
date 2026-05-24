@@ -1,5 +1,8 @@
 """
 Knowledge engine module for ghost0 - manages payload databases and content scoring.
+
+Author: 0xdaphantom
+Version: 1.1
 """
 import re
 import json
@@ -7,7 +10,7 @@ import math
 from typing import List, Dict, Tuple
 import os
 
-from logger_config import get_logger
+from config.logger_config import get_logger
 
 logger = get_logger(__name__)
 

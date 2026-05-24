@@ -1,0 +1,51 @@
+CTF Writeup: Buffer Overflow & Ret2Win Methodology
+This writeup documents the process of identifying, calculating, and exploiting a stack-based buffer overflow. The goal is to move from "blindly guessing" to a reproducible system.
+
+Phase 1: Static Analysis (Ghidra)
+Before running the code, we analyze the binary to find the "Sink" (where it breaks) and the "Target" (where we want to go).
+Identify the Vulnerability:
+Look for functions like gets(), strcpy(), or scanf("%s"). These do not check how much data is being written into a memory buffer.
+In our case: vuln() uses gets(local_2c). Ghidra shows local_2c is a 36-byte buffer.
+Find the Target Address:
+Search the Symbol Tree for functions like win, flag, or shell.
+Action: Go to the Listing View (Assembly) for the win function.
+Result: The first instruction is at 0x080491f6. This is our Target Address.
+
+
+Phase 2: Dynamic Analysis (Finding the Offset)
+The "Offset" is the exact number of bytes needed to fill the buffer and any padding until we reach the Saved Return Address on the stack.
+The Pattern Test:
+Instead of real data, send a sequence of characters and observe the crash.
+Method: Use a cyclic pattern (e.g., AAAABBBBCCCC...).
+Analyze the "Jumping to" Message:
+If the program says Jumping to 0x42424242, you know the return address starts at the Bs.
+Your Test: Inputting 40 chars + 1234 resulted in a jump to 0x30783034 (ASCII for 40x0).
+Calculation: 40 (initial string) + 3 (for "123") = 44 bytes.
+The Methodology: The 45th byte is where the CPU looks for its next instruction.
+
+Phase 3: Crafting the Payload
+A Pwn payload consists of three parts: [Padding] + [Target Address] + [Newline].
+Padding: 44 bytes of junk (e.g., A * 44).
+The Address (Endianness): Intel CPUs are Little-Endian. You must reverse the bytes of your target address.
+0x080491f6 becomes \xf6\x91\x04\x08.
+The Trigger: A newline \n is required to tell the gets() function to stop reading and execute the code.
+
+Phase 4: Execution & Interaction
+When piping a payload into nc (netcat), the connection often closes before the flag is sent back. Use a "Keep-Alive" trick.
+
+The Reproducible Command:
+
+Bash
+```
+(python3 -c "import sys; sys.stdout.buffer.write(b'A'*44 + b'\xf6\x91\x04\x08' + b'\n')") | nc [URL] [PORT]
+```
+python3 -c: Generates raw hex bytes that you cannot type on a keyboard.
+Summary Checklist for Future Challenges
+Step   Action                                           Tool/Command
+1     Find the buffer size and vulnerable function     Ghidra (Decompiler)
+2     Find the start address of the win function       Ghidra (Listing/Assembly)
+3     Send a pattern to find the exact crash offset    nc + "AAAABBBB..."
+4     Convert the Target Address to Little-Endian      Manual or p32() in pwntools
+5     Send payload with a newline and cat              (python ... ; cat) | nc
+
+
