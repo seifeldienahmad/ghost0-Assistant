@@ -1,7 +1,7 @@
 # ghost0 Assistant v1.1
 
 **Author:** 0xdaphantom
-**Version:** 1.1 (Updated: May 17, 2026)
+**Version:** 1.1 (Updated: May 24, 2026)
 
 > ghost0 Assistant is an interactive AI-powered penetration testing operator assistant. It acts as a controlled red-team copilot with a secure command execution system, step-by-step reasoning, and CLI support.
 
