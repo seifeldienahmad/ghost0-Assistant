@@ -1,0 +1,7 @@
+providers:
+  ollama:
+    host: "http://localhost:11434"
+
+    models:
+      chat: qwen2.5:7b
+      summarizer: qwen2.5:3b
