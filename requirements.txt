@@ -1,0 +1,12 @@
+# Supported Python: 3.11+ (uses enum.StrEnum).
+ollama
+langchain
+chromadb
+beautifulsoup4
+ddgs
+httpx
+PyYAML
+jsonschema
+anthropic
+openai
+python-dotenv
