@@ -48,6 +48,40 @@ def test_gateway_environment_does_not_inherit_ghost0_secrets(monkeypatch, tmp_pa
     assert not any("secret" in value for value in env.values())
 
 
+def test_gateway_managed_host_cannot_be_overridden_by_host_environment(monkeypatch, tmp_path):
+    manager = GatewayManager(tmp_path)
+    monkeypatch.setenv("HOST", "0.0.0.0")
+    env = manager._gateway_environment()
+    assert env["HOST"] == "127.0.0.1"
+
+
+@pytest.mark.parametrize(
+    ("node_output", "npm_output", "node_returncode", "npm_returncode", "valid"),
+    [
+        ("v22.18.0\n", "10.0.0\n", 0, 0, False),
+        ("v22.19.0\n", "10.0.0\n", 0, 0, True),
+        ("v24.0.0\n", "12.0.0\n", 0, 0, True),
+        ("not-a-version\n", "10.0.0\n", 0, 0, False),
+        ("v24.0.0\n", "10.0.0\n", 1, 0, False),
+        ("v24.0.0\n", "10.0.0\n", 0, 1, False),
+    ],
+)
+def test_gateway_node_version_validation(
+    monkeypatch, node_output, npm_output, node_returncode, npm_returncode, valid
+):
+    def fake_run(args, **kwargs):
+        if args[-1].endswith("node") or args[0].endswith("node"):
+            return SimpleNamespace(stdout=node_output, stderr="", returncode=node_returncode)
+        return SimpleNamespace(stdout=npm_output, stderr="", returncode=npm_returncode)
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    if valid:
+        GatewayManager._validate_node_versions("/usr/bin/node", "/usr/bin/npm")
+    else:
+        with pytest.raises(GatewayStartupError, match="22\\.19\\.0"):
+            GatewayManager._validate_node_versions("/usr/bin/node", "/usr/bin/npm")
+
+
 def test_gateway_dependency_install_and_build_receive_only_sanitized_env(monkeypatch, tmp_path):
     project_root, _ = _gateway_project(tmp_path)
     manager = GatewayManager(project_root)
