@@ -11,6 +11,7 @@ from providers.ollama import (
     OllamaResponseError,
     OllamaTimeoutError,
 )
+from security.external_data_policy import ExternalDataPolicyEngine
 
 
 def _provider(monkeypatch, handler):
@@ -31,7 +32,7 @@ def _provider(monkeypatch, handler):
         host="http://localhost:11434",
         models=OllamaModelsConfig(chat="test-model", summarizer="test-model"),
     )
-    return OllamaProvider(config), clients
+    return OllamaProvider(config, ExternalDataPolicyEngine()), clients
 
 
 def _prompt():
@@ -136,11 +137,16 @@ def test_stream_emits_native_ollama_deltas_and_completion(monkeypatch):
 
 
 def test_stream_skips_empty_events_and_propagates_provider_errors(monkeypatch):
+    status = [200]
     provider, _ = _provider(
         monkeypatch,
         lambda request: httpx.Response(
-            200,
-            content=b'{"message":{"content":""},"done":false}\n{"done":true}\n',
+            status[0],
+            content=(
+                b'{"message":{"content":""},"done":false}\n{"done":true}\n'
+                if status[0] == 200
+                else b""
+            ),
         ),
     )
 
@@ -148,9 +154,6 @@ def test_stream_skips_empty_events_and_propagates_provider_errors(monkeypatch):
         StreamEventType.COMPLETED,
     ]
 
-    def fail(request):
-        return httpx.Response(503)
-
-    failed, _ = _provider(monkeypatch, fail)
+    status[0] = 503
     with pytest.raises(OllamaHTTPError, match="503"):
-        list(failed.stream(_prompt()))
+        list(provider.stream(_prompt()))

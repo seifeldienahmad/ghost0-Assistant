@@ -46,9 +46,14 @@ def test_factory_wires_pipeline_dependencies_and_provider_cleanup(monkeypatch):
     assert pipeline.run(conversation) is response
     pipeline.close()
 
-    factory.OllamaProvider.assert_called_once_with(ollama_config)
+    assert factory.OllamaProvider.call_args.args == (ollama_config,)
+    assert "external_data_policy" in factory.OllamaProvider.call_args.kwargs
+    policy = factory.OllamaProvider.call_args.kwargs["external_data_policy"]
+    assert factory.WebResearch.call_args.kwargs["external_data_policy"] is policy
     prompt_builder_factory.assert_called_once_with(loader=prompt_loader)
-    factory.WebEvidenceCollector.assert_called_once_with(research)
+    assert factory.WebEvidenceCollector.call_args.args == (research,)
+    assert "external_data_policy" in factory.WebEvidenceCollector.call_args.kwargs
+    assert factory.WebEvidenceCollector.call_args.kwargs["external_data_policy"] is policy
     evidence_collector.collect.assert_called_once_with(conversation)
     prompt_builder.build.assert_called_once_with(conversation, evidence)
     provider.generate.assert_called_once_with(prompt)
@@ -76,7 +81,8 @@ def test_factory_selects_anthropic_or_openai_from_configuration(monkeypatch):
 
         pipeline = factory.build_pipeline()
 
-        adapter.assert_called_once_with(provider_config)
+        assert adapter.call_args.args == (provider_config,)
+        assert "external_data_policy" in adapter.call_args.kwargs
         assert pipeline._provider is provider
 
 

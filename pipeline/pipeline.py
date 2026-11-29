@@ -4,7 +4,7 @@ from core.interfaces import Provider
 from core.interfaces import ProviderStreamEvent
 from core.interfaces.evidence_collector import EvidenceCollector
 from core.interfaces.prompt_builder import PromptBuilderAdapter
-from core.models import Conversation, Response
+from core.models import Conversation, EvidenceCollection, Response
 
 
 class Pipeline:
@@ -18,15 +18,33 @@ class Pipeline:
         self._prompt_builder = prompt_builder
         self._provider = provider
 
-    def run(self, conversation: Conversation) -> Response:
-        evidence = self._evidence_collector.collect(conversation)
+    def run(
+        self,
+        conversation: Conversation,
+        evidence: EvidenceCollection | None = None,
+    ) -> Response:
+        if evidence is None:
+            evidence = self.collect_evidence(conversation)
         prompt = self._prompt_builder.build(conversation, evidence)
+        prompt.session_id = conversation.session_id
         return self._provider.generate(prompt)
 
-    def stream(self, conversation: Conversation) -> Iterator[ProviderStreamEvent]:
-        evidence = self._evidence_collector.collect(conversation)
+    def stream(
+        self,
+        conversation: Conversation,
+        evidence: EvidenceCollection | None = None,
+    ) -> Iterator[ProviderStreamEvent]:
+        if evidence is None:
+            evidence = self.collect_evidence(conversation)
         prompt = self._prompt_builder.build(conversation, evidence)
+        prompt.session_id = conversation.session_id
         yield from self._provider.stream(prompt)
+
+    def collect_evidence(
+        self,
+        conversation: Conversation,
+    ) -> EvidenceCollection:
+        return self._evidence_collector.collect(conversation)
 
     def close(self) -> None:
         self._provider.close()

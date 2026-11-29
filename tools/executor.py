@@ -3,6 +3,9 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import hashlib
+import hmac
+import os
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
@@ -47,12 +50,42 @@ class ToolExecutor:
         registry: ToolRegistry,
         audit_log: ExecutionAuditLog | None = None,
         permission_evaluator: PermissionEvaluator | None = None,
+        store: object | None = None,
+        hmac_key: str | bytes | None = None,
+        approval_ttl_seconds: float = 300.0,
+        pending_approval_limit: int = 100,
     ) -> None:
         self._registry = registry
         self.audit_log = audit_log or ExecutionAuditLog()
         self._permissions = permission_evaluator or PermissionEvaluator()
         self._pending: dict[str, _PendingExecution] = {}
         self._consumed_grants: set[str] = set()
+        self._store = store
+        self._approval_ttl_seconds = approval_ttl_seconds
+        self._pending_approval_limit = pending_approval_limit
+        self._approval_lock = asyncio.Lock()
+        if store is not None:
+            store.invalidate_pending_approvals_on_restart(datetime.now(UTC))
+        if hmac_key is None:
+            hmac_key = os.environ.get("GHOST0_APPROVAL_HMAC_KEY")
+        if hmac_key is None:
+            if store is not None:
+                raise ValueError(
+                    "A durable approval store requires GHOST0_APPROVAL_HMAC_KEY "
+                    "to contain at least 32 bytes."
+                )
+            existing_key = getattr(
+                operation_fingerprint,
+                "_ephemeral_key",
+                None,
+            )
+            hmac_key = existing_key if existing_key is not None else os.urandom(32)
+            operation_fingerprint._ephemeral_key = hmac_key  # type: ignore[attr-defined]
+        if isinstance(hmac_key, str):
+            hmac_key = hmac_key.encode("utf-8")
+        if len(hmac_key) < 32:
+            raise ValueError("Approval HMAC key must contain at least 32 bytes.")
+        self._hmac_key = hmac_key
 
     async def execute(
         self,
@@ -173,7 +206,8 @@ class ToolExecutor:
             contract,
             arguments,
             context,
-            frozenset(self._consumed_grants),
+            frozenset(self._consumed_grants) if self._store is None else frozenset(),
+            hmac_key=self._hmac_key,
         )
         target = evaluation.target or self._target_from_arguments(contract, arguments)
         if evaluation.decision is PermissionDecision.INVALID:
@@ -207,6 +241,20 @@ class ToolExecutor:
             )
 
         if evaluation.decision is PermissionDecision.APPROVAL_REQUIRED:
+            if len(self._pending) >= self._pending_approval_limit:
+                return self._record_immediate(
+                    execution_id=execution_id,
+                    session_id=context.session_id,
+                    tool_name=name,
+                    action=contract.action,
+                    target=target,
+                    scope_id=evaluation.scope_id,
+                    scope_targets=evaluation.scope_targets,
+                    decision=PermissionDecision.DENIED,
+                    status=ExecutionStatus.DENIED,
+                    started_at=started_at,
+                    error="Pending approval limit exceeded.",
+                )
             approval_request = self._approval_request(
                 execution_id,
                 registration,
@@ -239,6 +287,34 @@ class ToolExecutor:
                 original_context=context,
                 record=record,
             )
+            if self._store is not None:
+                try:
+                    self._store.create_pending_approval(
+                        approval_id=approval_request.approval_id,
+                        execution_id=execution_id,
+                        session_id=context.session_id,
+                        tool_name=name,
+                        action=contract.action,
+                        target=target,
+                        scope_id=evaluation.scope_id,
+                        operation_fingerprint=(
+                            evaluation.operation_fingerprint or ""
+                        ),
+                        arguments_digest=self._arguments_digest(arguments),
+                        created_at=approval_request.created_at,
+                        expires_at=approval_request.expires_at,
+                        limit=self._pending_approval_limit,
+                    )
+                except Exception:
+                    del self._pending[approval_request.approval_id]
+                    record = self.audit_log.update(
+                        execution_id,
+                        permission_decision=PermissionDecision.DENIED,
+                        status=ExecutionStatus.DENIED,
+                        completed_at=datetime.now(UTC),
+                        error="Approval could not be durably recorded.",
+                    )
+                    return ToolExecutionResult(record=record)
             return ToolExecutionResult(
                 record=self.audit_log.get(execution_id),
                 approval_request=approval_request,
@@ -263,6 +339,20 @@ class ToolExecutor:
             scope_targets=evaluation.scope_targets,
         )
         if evaluation.authorization_grant_id is not None:
+            if self._store is not None:
+                return self._record_immediate(
+                    execution_id=execution_id,
+                    session_id=context.session_id,
+                    tool_name=name,
+                    action=contract.action,
+                    target=target,
+                    scope_id=evaluation.scope_id,
+                    scope_targets=evaluation.scope_targets,
+                    decision=PermissionDecision.DENIED,
+                    status=ExecutionStatus.DENIED,
+                    started_at=started_at,
+                    error="Caller supplied grants cannot authorize durable execution.",
+                )
             self._consumed_grants.add(evaluation.authorization_grant_id)
         self.audit_log.append(record)
         return await self._run(registration, arguments, record)
@@ -273,91 +363,128 @@ class ToolExecutor:
         approved: bool,
         context: ExecutionContext,
     ) -> ToolExecutionResult:
-        if not isinstance(approval_id, str) or not isinstance(context, ExecutionContext):
-            return self._invalid_approval_result(context)
-        pending = self._pending.get(approval_id)
-        if pending is None:
-            return self._invalid_approval_result(context)
-        if (
-            context.session_id != pending.original_context.session_id
-        ):
-            return self._invalid_approval_result(context)
-        if not isinstance(approved, bool):
-            return self._invalid_approval_result(context)
+        async with self._approval_lock:
+            if not isinstance(approval_id, str) or not isinstance(
+                context,
+                ExecutionContext,
+            ):
+                return self._invalid_approval_result(context)
+            pending = self._pending.get(approval_id)
+            if pending is None:
+                return self._invalid_approval_result(context)
+            if context.session_id != pending.original_context.session_id:
+                return self._invalid_approval_result(context)
+            if not isinstance(approved, bool):
+                return self._invalid_approval_result(context)
 
-        del self._pending[approval_id]
-        if not approved:
+            now = datetime.now(UTC)
+            if now >= pending.approval_request.expires_at:
+                del self._pending[approval_id]
+                record = self.audit_log.update(
+                    pending.record.execution_id,
+                    permission_decision=PermissionDecision.DENIED,
+                    status=ExecutionStatus.DENIED,
+                    completed_at=now,
+                    error="Approval has expired.",
+                )
+                return ToolExecutionResult(record=record)
+
+            del self._pending[approval_id]
+            if not approved:
+                record = self.audit_log.update(
+                    pending.record.execution_id,
+                    permission_decision=PermissionDecision.DENIED,
+                    status=ExecutionStatus.DENIED,
+                    completed_at=now,
+                    error="The user denied this operation.",
+                )
+                return ToolExecutionResult(record=record)
+
+            contract = pending.registration.contract
+            evaluation = self._permissions.evaluate(
+                contract,
+                pending.arguments,
+                context,
+                frozenset(self._consumed_grants) if self._store is None else frozenset(),
+                hmac_key=self._hmac_key,
+            )
+            if evaluation.decision in {
+                PermissionDecision.INVALID,
+                PermissionDecision.CLARIFICATION_REQUIRED,
+            }:
+                status = (
+                    ExecutionStatus.INVALID
+                    if evaluation.decision is PermissionDecision.INVALID
+                    else ExecutionStatus.CLARIFICATION_REQUIRED
+                )
+                record = self.audit_log.update(
+                    pending.record.execution_id,
+                    permission_decision=evaluation.decision,
+                    status=status,
+                    completed_at=now,
+                    error=(
+                        evaluation.reason
+                        if status is ExecutionStatus.INVALID
+                        else None
+                    ),
+                )
+                return ToolExecutionResult(
+                    record=record,
+                    clarification=(
+                        evaluation.reason
+                        if status is ExecutionStatus.CLARIFICATION_REQUIRED
+                        else None
+                    ),
+                )
+
+            if (
+                evaluation.operation_fingerprint
+                != pending.approval_request.parameter_fingerprint
+            ):
+                record = self.audit_log.update(
+                    pending.record.execution_id,
+                    permission_decision=PermissionDecision.INVALID,
+                    status=ExecutionStatus.INVALID,
+                    completed_at=now,
+                    error="The authorized scope changed after the approval request.",
+                )
+                return ToolExecutionResult(record=record)
+
+            arguments_digest = self._arguments_digest(pending.arguments)
+            if self._store is not None:
+                consumed = self._store.consume_pending_approval(
+                    approval_id=approval_id,
+                    session_id=context.session_id,
+                    operation_fingerprint=(
+                        pending.approval_request.parameter_fingerprint
+                    ),
+                    arguments_digest=arguments_digest,
+                    now=now,
+                    ttl_seconds=self._approval_ttl_seconds,
+                )
+                if not consumed:
+                    record = self.audit_log.update(
+                        pending.record.execution_id,
+                        permission_decision=PermissionDecision.DENIED,
+                        status=ExecutionStatus.DENIED,
+                        completed_at=now,
+                        error="Approval could not be consumed.",
+                    )
+                    return ToolExecutionResult(record=record)
+
             record = self.audit_log.update(
                 pending.record.execution_id,
-                permission_decision=PermissionDecision.DENIED,
-                status=ExecutionStatus.DENIED,
-                completed_at=datetime.now(UTC),
-                error="The user denied this operation.",
+                permission_decision=PermissionDecision.AUTHORIZED,
+                status=ExecutionStatus.RUNNING,
             )
-            return ToolExecutionResult(record=record)
-
-        contract = pending.registration.contract
-        evaluation = self._permissions.evaluate(
-            contract,
-            pending.arguments,
-            context,
-            frozenset(self._consumed_grants),
-        )
-        if evaluation.decision in {
-            PermissionDecision.INVALID,
-            PermissionDecision.CLARIFICATION_REQUIRED,
-        }:
-            status = (
-                ExecutionStatus.INVALID
-                if evaluation.decision is PermissionDecision.INVALID
-                else ExecutionStatus.CLARIFICATION_REQUIRED
+            if evaluation.authorization_grant_id is not None and self._store is None:
+                self._consumed_grants.add(evaluation.authorization_grant_id)
+            return await self._run(
+                pending.registration,
+                pending.arguments,
+                record,
+                approval_id,
             )
-            record = self.audit_log.update(
-                pending.record.execution_id,
-                permission_decision=evaluation.decision,
-                status=status,
-                completed_at=datetime.now(UTC),
-                error=(
-                    evaluation.reason
-                    if status is ExecutionStatus.INVALID
-                    else None
-                ),
-            )
-            return ToolExecutionResult(
-                record=record,
-                clarification=(
-                    evaluation.reason
-                    if status is ExecutionStatus.CLARIFICATION_REQUIRED
-                    else None
-                ),
-            )
-
-        if (
-            evaluation.operation_fingerprint
-            != pending.approval_request.parameter_fingerprint
-        ):
-            record = self.audit_log.update(
-                pending.record.execution_id,
-                permission_decision=PermissionDecision.INVALID,
-                status=ExecutionStatus.INVALID,
-                completed_at=datetime.now(UTC),
-                error="The authorized scope changed after the approval request.",
-            )
-            return ToolExecutionResult(record=record)
-
-        record = self.audit_log.update(
-            pending.record.execution_id,
-            permission_decision=PermissionDecision.AUTHORIZED,
-            status=ExecutionStatus.RUNNING,
-        )
-        if evaluation.authorization_grant_id is not None:
-            self._consumed_grants.add(evaluation.authorization_grant_id)
-        return await self._run(
-            pending.registration,
-            pending.arguments,
-            record,
-            approval_id,
-        )
 
     async def _run(
         self,
@@ -435,6 +562,7 @@ class ToolExecutor:
     ) -> ApprovalRequest:
         contract = registration.contract
         approval_id = uuid4().hex
+        created_at = datetime.now(UTC)
         parameters = {
             name: (
                 "[REDACTED]"
@@ -459,8 +587,26 @@ class ToolExecutor:
             limitations=contract.limitations,
             parameters=immutable_parameters,
             parameter_fingerprint=evaluation.operation_fingerprint or "",
-            created_at=datetime.now(UTC),
+            created_at=created_at,
+            expires_at=datetime.fromtimestamp(
+                created_at.timestamp() + self._approval_ttl_seconds,
+                tz=UTC,
+            ),
         )
+
+    def _arguments_digest(self, arguments: Mapping[str, Any]) -> str:
+        encoded = json.dumps(
+            arguments,
+            ensure_ascii=True,
+            allow_nan=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return hmac.new(
+            self._hmac_key,
+            encoded,
+            hashlib.sha256,
+        ).hexdigest()
 
     def _record_immediate(
         self,

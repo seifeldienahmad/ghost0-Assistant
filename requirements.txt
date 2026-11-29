@@ -1,8 +1,6 @@
 # Supported Python: 3.11+ (uses enum.StrEnum).
-ollama
-langchain
+# Optional runtime dependencies
 chromadb
-beautifulsoup4
 ddgs
 httpx
 PyYAML

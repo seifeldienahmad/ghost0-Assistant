@@ -20,6 +20,9 @@ def test_default_config_loads_outside_repository(monkeypatch, tmp_path):
     assert config.providers.ollama.models.chat == "qwen2.5:7b"
     assert config.providers.active == "ollama"
     assert config.providers.anthropic is not None
+    assert config.memory.enabled is False
+    assert config.memory.backend == "chromadb"
+    assert config.memory.embeddings.provider == "ollama"
 
 
 def test_missing_required_field_has_path_in_error(tmp_path):

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from .contracts import (
@@ -35,6 +38,7 @@ def operation_fingerprint(
     contract: ToolContract,
     arguments: dict[str, Any],
     context: ExecutionContext,
+    hmac_key: bytes | str | None = None,
 ) -> str:
     target_parameter = contract.authorization.target_parameter
     scope = context.engagement_scope if target_parameter else None
@@ -52,7 +56,21 @@ def operation_fingerprint(
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
+    key: bytes
+    if hmac_key is None:
+        key = os.environ.get("GHOST0_APPROVAL_HMAC_KEY", "").encode("utf-8")
+        if not key:
+            key = getattr(operation_fingerprint, "_ephemeral_key", None)
+            if key is None:
+                key = os.urandom(32)
+                operation_fingerprint._ephemeral_key = key  # type: ignore[attr-defined]
+    elif isinstance(hmac_key, str):
+        key = hmac_key.encode("utf-8")
+    else:
+        key = hmac_key
+    if len(key) < 32:
+        raise ValueError("Approval HMAC key must contain at least 32 bytes.")
+    return hmac.new(key, encoded, hashlib.sha256).hexdigest()
 
 
 class PermissionEvaluator:
@@ -62,6 +80,7 @@ class PermissionEvaluator:
         arguments: dict[str, Any],
         context: ExecutionContext,
         consumed_grant_ids: frozenset[str] = frozenset(),
+        hmac_key: bytes | str | None = None,
     ) -> PermissionEvaluation:
         if not isinstance(context, ExecutionContext):
             return PermissionEvaluation(
@@ -176,13 +195,58 @@ class PermissionEvaluator:
                 "The authorization context is invalid.",
             )
 
-        fingerprint = operation_fingerprint(contract, arguments, context)
+        fingerprint = operation_fingerprint(
+            contract,
+            arguments,
+            context,
+            hmac_key=hmac_key,
+        )
+        arguments_encoded = json.dumps(
+            arguments,
+            ensure_ascii=True,
+            allow_nan=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        if hmac_key is None:
+            key = os.environ.get("GHOST0_APPROVAL_HMAC_KEY", "").encode("utf-8")
+        elif isinstance(hmac_key, str):
+            key = hmac_key.encode("utf-8")
+        else:
+            key = hmac_key
+        arguments_digest = hmac.new(
+            key,
+            arguments_encoded,
+            hashlib.sha256,
+        ).hexdigest() if len(key) >= 32 else None
         for grant in context.authorizations:
             if (
                 grant.operation_fingerprint == fingerprint
                 and grant.scope_id == scope_id
                 and grant.session_id == context.session_id
                 and grant.grant_id not in consumed_grant_ids
+                and grant.status == "active"
+                and (
+                    grant.expires_at is None
+                    or grant.expires_at > datetime.now(UTC)
+                )
+                and (
+                    grant.tool_name is None
+                    or grant.tool_name == contract.name
+                )
+                and (
+                    grant.action is None
+                    or grant.action == contract.action
+                )
+                and (
+                    grant.target is None
+                    or grant.target == target
+                )
+                and (
+                    grant.arguments_digest is None
+                    or arguments_digest is not None
+                    and grant.arguments_digest == arguments_digest
+                )
             ):
                 return PermissionEvaluation(
                     PermissionDecision.AUTHORIZED,

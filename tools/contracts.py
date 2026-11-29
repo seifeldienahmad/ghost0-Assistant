@@ -6,6 +6,8 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any, Protocol
 from uuid import uuid4
+from security.classification import DataClassification, deserialize_classification
+from security.classification import ClassificationEngine, combine_classifications
 
 
 class ToolRisk(StrEnum):
@@ -86,6 +88,13 @@ class AuthorizationGrant:
     scope_id: str | None
     session_id: str | None
     grant_id: str = field(default_factory=lambda: uuid4().hex)
+    tool_name: str | None = None
+    action: str | None = None
+    target: str | None = None
+    arguments_digest: str | None = None
+    created_at: datetime | None = None
+    expires_at: datetime | None = None
+    status: str = "active"
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,6 +121,7 @@ class ApprovalRequest:
     parameters: Mapping[str, Any]
     parameter_fingerprint: str
     created_at: datetime
+    expires_at: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +142,25 @@ class ExecutionRecord:
     provenance: str | None
     parameter_fingerprint: str | None
     scope_targets: tuple[str, ...] = ()
+    classification: DataClassification = DataClassification.UNKNOWN
+
+    def __post_init__(self) -> None:
+        existing = deserialize_classification(self.classification)
+        derived = (
+            ClassificationEngine()
+            .classify(
+                self.output or {},
+                {"target": self.target, "scope_id": self.scope_id},
+            )
+            .classification
+        )
+        object.__setattr__(
+            self,
+            "classification",
+            (derived if existing is DataClassification.UNKNOWN else existing)
+            if derived is DataClassification.UNKNOWN
+            else combine_classifications(existing, derived),
+        )
 
 
 @dataclass(frozen=True, slots=True)

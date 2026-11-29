@@ -7,8 +7,10 @@ from .session import Session
 
 def run_cli(
     pipeline: Pipeline,
+    session: Session | None = None,
+    store: object | None = None,
 ) -> None:
-    session = Session(pipeline)
+    session = session or Session(pipeline)
 
     try:
         while True:
@@ -54,3 +56,6 @@ def run_cli(
                     close()
     finally:
         pipeline.close()
+        close_store = getattr(store, "close", None)
+        if callable(close_store):
+            close_store()

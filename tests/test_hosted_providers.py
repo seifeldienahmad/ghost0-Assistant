@@ -13,15 +13,17 @@ from core.interfaces import (
     ProviderTimeoutError,
 )
 from core.models import Message, Prompt, Role
+from security.classification import DataClassification
 from providers.anthropic import AnthropicProvider
 from providers.openai import OpenAIProvider
+from security.external_data_policy import ExternalDataPolicyEngine
 
 
 def _prompt():
     return Prompt(messages=[
-        Message(role=Role.SYSTEM, content="Be concise."),
-        Message(role=Role.USER, content="hello"),
-        Message(role=Role.ASSISTANT, content="hi"),
+        Message(role=Role.SYSTEM, content="Be concise.", classification=DataClassification.LEVEL_3),
+        Message(role=Role.USER, content="hello", classification=DataClassification.LEVEL_3),
+        Message(role=Role.ASSISTANT, content="hi", classification=DataClassification.LEVEL_3),
     ])
 
 
@@ -56,7 +58,7 @@ def test_anthropic_normalizes_response_and_separates_system(monkeypatch):
         timeout=12,
         max_tokens=256,
         temperature=0.3,
-    ))
+    ), external_data_policy=ExternalDataPolicyEngine(allow_level_3_remote=True))
 
     response = provider.generate(_prompt())
     provider.close()
@@ -116,7 +118,7 @@ def test_anthropic_native_stream_normalizes_text_and_completion(monkeypatch):
     provider = AnthropicProvider(AnthropicConfig(
         model="claude-test",
         api_key_env="ANTHROPIC_TEST_KEY",
-    ))
+    ), external_data_policy=ExternalDataPolicyEngine(allow_level_3_remote=True))
 
     events = list(provider.stream(_prompt()))
 
@@ -169,7 +171,7 @@ def test_openai_normalizes_response_and_preserves_history(monkeypatch):
         timeout=12,
         max_tokens=256,
         temperature=0.3,
-    ))
+    ), external_data_policy=ExternalDataPolicyEngine(allow_level_3_remote=True))
 
     response = provider.generate(_prompt())
     provider.close()
@@ -234,7 +236,7 @@ def test_openai_native_stream_normalizes_text_and_closes_stream(monkeypatch):
     provider = OpenAIProvider(OpenAIConfig(
         model="gpt-test",
         api_key_env="OPENAI_TEST_KEY",
-    ))
+    ), external_data_policy=ExternalDataPolicyEngine(allow_level_3_remote=True))
 
     events = list(provider.stream(_prompt()))
 
@@ -245,6 +247,46 @@ def test_openai_native_stream_normalizes_text_and_closes_stream(monkeypatch):
     ]
     assert events[-1].type is StreamEventType.COMPLETED
     assert calls["closed"]
+
+
+def test_openai_denies_target_data_before_transport(monkeypatch):
+    calls = []
+
+    class Completions:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        chat = SimpleNamespace(completions=Completions())
+
+    monkeypatch.setenv("OPENAI_TEST_KEY", "test-key")
+    monkeypatch.setattr(importlib, "import_module", lambda name: SimpleNamespace(OpenAI=Client))
+    provider = OpenAIProvider(
+        OpenAIConfig(model="gpt-test", api_key_env="OPENAI_TEST_KEY"),
+        external_data_policy=ExternalDataPolicyEngine(allow_level_3_remote=True),
+    )
+    with pytest.raises(ProviderInvalidRequestError, match="denied"):
+        provider.generate(Prompt(messages=[
+            Message(Role.USER, "Project Falcon ID 93812")
+        ]))
+    assert calls == []
+
+
+def test_openai_direct_construction_without_policy_fails_closed(monkeypatch):
+    clients = []
+
+    class Client:
+        def __init__(self, **kwargs):
+            clients.append(self)
+
+    monkeypatch.setenv("OPENAI_TEST_KEY", "test-key")
+    monkeypatch.setattr(importlib, "import_module", lambda name: SimpleNamespace(OpenAI=Client))
+    with pytest.raises(ValueError, match="policy is required"):
+        OpenAIProvider(OpenAIConfig(model="gpt-test", api_key_env="OPENAI_TEST_KEY"))
+    assert clients == []
 
 
 @pytest.mark.parametrize(
@@ -274,7 +316,7 @@ def test_missing_hosted_credentials_are_actionable(
         ProviderAuthenticationError,
         match=env_name,
     ):
-        provider_type(config)
+        provider_type(config, external_data_policy=ExternalDataPolicyEngine(allow_level_3_remote=True))
 
 
 @pytest.mark.parametrize(
@@ -306,7 +348,7 @@ def test_missing_hosted_sdk_is_actionable(
     )
 
     with pytest.raises(ProviderError, match="SDK is not installed"):
-        provider_type(config)
+        provider_type(config, external_data_policy=ExternalDataPolicyEngine(allow_level_3_remote=True))
 
 
 @pytest.mark.parametrize(
@@ -340,7 +382,7 @@ def test_hosted_providers_reject_tool_messages(
             OpenAI=lambda **kwargs: SimpleNamespace(),
         ),
     )
-    provider = provider_type(config)
+    provider = provider_type(config, external_data_policy=ExternalDataPolicyEngine(allow_level_3_remote=True))
     prompt = Prompt(messages=[
         Message(role=Role.TOOL, content="tool output"),
     ])
@@ -350,12 +392,12 @@ def test_hosted_providers_reject_tool_messages(
 
 
 @pytest.mark.parametrize("provider_type", [AnthropicProvider, OpenAIProvider])
-def test_hosted_provider_capabilities_do_not_advertise_unsupported_features(
+def test_hosted_provider_capabilities_advertise_streaming_only(
     provider_type,
 ):
     provider = object.__new__(provider_type)
     capabilities = provider.capabilities
-    assert capabilities.streaming is False
+    assert capabilities.streaming is True
     assert capabilities.tool_calling is False
     assert capabilities.structured_output is False
 
@@ -440,7 +482,7 @@ def test_hosted_provider_errors_are_normalized(
         "import_module",
         lambda name: fake,
     )
-    provider = provider_type(config)
+    provider = provider_type(config, external_data_policy=ExternalDataPolicyEngine(allow_level_3_remote=True))
 
     with pytest.raises(expected_type) as error:
         provider.generate(_prompt())
@@ -509,7 +551,7 @@ def test_hosted_stream_errors_are_normalized(
         OpenAI=Client,
     )
     monkeypatch.setattr(importlib, "import_module", lambda name: sdk)
-    provider = provider_type(config)
+    provider = provider_type(config, external_data_policy=ExternalDataPolicyEngine(allow_level_3_remote=True))
 
     with pytest.raises(ProviderRateLimitError) as error:
         list(provider.stream(_prompt()))

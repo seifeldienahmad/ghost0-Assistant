@@ -55,6 +55,53 @@ class GatewayConfig:
 @dataclass(slots=True)
 class ExternalDataPolicy:
     allow_external_target_data: bool = False
+    explicit_operator_consent: bool = False
+    allowed_categories: tuple[str, ...] = ()
+    authorized_external_operations: tuple[str, ...] = ()
+    allow_level_3_remote: bool = False
+    approval_ttl_seconds: float = 300.0
+    pending_approval_limit: int = 100
+
+
+@dataclass(slots=True)
+class SQLiteDatabaseConfig:
+    path: str = "data/ghost0.db"
+    timeout: float = 30.0
+    enable_foreign_keys: bool = True
+
+
+@dataclass(slots=True)
+class DatabaseConfig:
+    backend: str = "sqlite"
+    sqlite: SQLiteDatabaseConfig = field(default_factory=SQLiteDatabaseConfig)
+
+
+@dataclass(slots=True)
+class MemoryChromaConfig:
+    persist_directory: str = "data/memory/chroma"
+    collection_name: str = "ghost0_memories"
+
+
+@dataclass(slots=True)
+class MemoryEmbeddingConfig:
+    provider: str = "ollama"
+    model: str = "nomic-embed-text"
+    timeout: float = 30.0
+
+
+@dataclass(slots=True)
+class MemoryRetrievalConfig:
+    default_limit: int = 5
+    include_unverified: bool = False
+
+
+@dataclass(slots=True)
+class MemoryConfig:
+    enabled: bool = False
+    backend: str = "chromadb"
+    chroma: MemoryChromaConfig = field(default_factory=MemoryChromaConfig)
+    embeddings: MemoryEmbeddingConfig = field(default_factory=MemoryEmbeddingConfig)
+    retrieval: MemoryRetrievalConfig = field(default_factory=MemoryRetrievalConfig)
 
 
 @dataclass(slots=True)
@@ -69,6 +116,8 @@ class ProvidersConfig:
 @dataclass(slots=True)
 class Config:
     providers: ProvidersConfig
+    database: DatabaseConfig = field(default_factory=DatabaseConfig)
+    memory: MemoryConfig = field(default_factory=MemoryConfig)
     external_data_policy: ExternalDataPolicy = field(
         default_factory=ExternalDataPolicy
     )

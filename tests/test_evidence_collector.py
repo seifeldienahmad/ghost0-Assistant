@@ -2,6 +2,16 @@ import pytest
 
 from core.models import Conversation, Message, Role
 from evidence.collector import WebEvidenceCollector
+from security.external_data_policy import ExternalDataPolicyEngine
+
+
+def _policy():
+    return ExternalDataPolicyEngine(
+        allow_external_target_data=True,
+        explicit_operator_consent=True,
+        allowed_categories=("vulnerability_evidence",),
+        authorized_external_operations=("web:search",),
+    )
 
 
 class FakeResearch:
@@ -24,7 +34,7 @@ class FakeResearch:
 )
 def test_ordinary_message_does_not_trigger_web_research(content):
     research = FakeResearch()
-    collector = WebEvidenceCollector(research)
+    collector = WebEvidenceCollector(research, _policy())
 
     evidence = collector.collect(
         Conversation([Message(role=Role.USER, content=content)])
@@ -53,7 +63,7 @@ def test_research_requests_collect_provenanced_evidence(content):
             }
         ]
     )
-    collector = WebEvidenceCollector(research)
+    collector = WebEvidenceCollector(research, _policy())
 
     evidence = collector.collect(
         Conversation([Message(role=Role.USER, content=content)])
@@ -69,7 +79,7 @@ def test_research_requests_collect_provenanced_evidence(content):
 
 def test_non_user_latest_message_does_not_trigger_research():
     research = FakeResearch()
-    collector = WebEvidenceCollector(research)
+    collector = WebEvidenceCollector(research, _policy())
 
     evidence = collector.collect(
         Conversation(
@@ -86,7 +96,7 @@ def test_non_user_latest_message_does_not_trigger_research():
 
 def test_malformed_search_result_raises_a_clear_error():
     research = FakeResearch([{"title": "Missing source and content"}])
-    collector = WebEvidenceCollector(research)
+    collector = WebEvidenceCollector(research, _policy())
 
     with pytest.raises(ValueError, match="title, href, and body"):
         collector.collect(

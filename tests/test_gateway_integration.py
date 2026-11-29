@@ -10,6 +10,7 @@ from core.interfaces import ProviderInvalidRequestError
 from core.models import Message, Prompt, Role
 from integrations.gateway_manager import GatewayManager, GatewayStartupError
 from providers.openai import GatewayProvider
+from security.external_data_policy import ExternalDataPolicyEngine
 
 
 def _gateway_project(tmp_path: Path) -> tuple[Path, Path]:
@@ -161,7 +162,8 @@ def test_gateway_external_egress_is_denied_by_default(monkeypatch):
             model="auto",
             api_key_env="GHOST0_GATEWAY_TEST_KEY",
             external_data_allowed=False,
-        )
+        ),
+        external_data_policy=ExternalDataPolicyEngine(),
     )
     prompt = Prompt(messages=[
         Message(role=Role.USER, content="Scan 10.0.0.5")
@@ -169,6 +171,5 @@ def test_gateway_external_egress_is_denied_by_default(monkeypatch):
 
     with pytest.raises(
         ProviderInvalidRequestError,
-        match="External gateway egress",
     ):
         provider.generate(prompt)

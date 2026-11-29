@@ -13,7 +13,7 @@ Copyright and license: Apache License 2.0.
 
 The upstream source is an independently maintained Git submodule. Local patches
 for loopback binding and dedicated key persistence are documented in
-`docs/local-gateway.md`.
+the Local Gateway Integration section in `README.md`.
 
 ## FreeLLMAPI
 

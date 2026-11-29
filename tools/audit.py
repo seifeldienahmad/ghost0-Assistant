@@ -2,17 +2,24 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import replace
+from typing import Any
 
 from .contracts import ExecutionRecord
 
 
 class ExecutionAuditLog:
-    def __init__(self) -> None:
+    def __init__(self, repository: Any | None = None) -> None:
         self._records: dict[str, ExecutionRecord] = {}
+        self._repository = repository
+        if repository is not None:
+            for record in repository.list_audit_records():
+                self._records[record.execution_id] = deepcopy(record)
 
     def append(self, record: ExecutionRecord) -> None:
         if record.execution_id in self._records:
             raise ValueError("Execution audit ID already exists.")
+        if self._repository is not None:
+            self._repository.persist_audit_record(record)
         self._records[record.execution_id] = deepcopy(record)
 
     def update(self, execution_id: str, **changes: object) -> ExecutionRecord:
@@ -20,6 +27,8 @@ class ExecutionAuditLog:
         if record is None:
             raise KeyError("Execution audit record does not exist.")
         updated = replace(record, **changes)
+        if self._repository is not None:
+            self._repository.update_audit_record(updated)
         self._records[execution_id] = deepcopy(updated)
         return deepcopy(updated)
 

@@ -8,6 +8,7 @@ from core.models.evidence import Evidence
 from core.models.evidence_collection import EvidenceCollection
 
 from retrieval.web import WebResearch
+from security.external_data_policy import ExternalDataPolicyEngine
 
 _RESEARCH_REQUEST = re.compile(
     r"^\s*(?:(?:please|can you|could you|would you)\s+)?(?:research|look up)\b"
@@ -23,8 +24,15 @@ _FRESHNESS_TERM = re.compile(
 
 
 class WebEvidenceCollector(EvidenceCollector):
-    def __init__(self, research: WebResearch) -> None:
+    def __init__(
+        self,
+        research: WebResearch,
+        external_data_policy: ExternalDataPolicyEngine | None = None,
+    ) -> None:
+        if external_data_policy is None:
+            raise ValueError("An external data policy is required for evidence collection.")
         self._research = research
+        self._external_data_policy = external_data_policy
 
     def collect(
         self,
@@ -41,6 +49,14 @@ class WebEvidenceCollector(EvidenceCollector):
         freshness_question = "?" in query and _FRESHNESS_TERM.search(query)
         if not query or not (explicit_request or freshness_question):
             return EvidenceCollection()
+
+        decision = self._external_data_policy.evaluate_text(
+            query, destination="web", operation="search"
+        )
+        if not decision.allowed:
+            raise ValueError(
+                "External evidence collection is denied by the data policy."
+            )
 
         results = self._research.search(query)
         if not isinstance(results, list):
@@ -69,6 +85,9 @@ class WebEvidenceCollector(EvidenceCollector):
                 Evidence(
                     content=content,
                     source=source,
+                    title=title,
+                    evidence_type="web",
+                    provenance={"collector": "web", "title": title},
                     metadata={"title": title},
                 )
             )

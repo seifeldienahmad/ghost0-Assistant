@@ -2,6 +2,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Self
 
 from core.models import Prompt, Response
 
@@ -63,11 +64,11 @@ class ProviderStreamEvent:
     text: str = ""
 
     @classmethod
-    def text_delta(cls, text: str) -> ProviderStreamEvent:
+    def text_delta(cls, text: str) -> Self:
         return cls(StreamEventType.TEXT_DELTA, text)
 
     @classmethod
-    def completed(cls) -> ProviderStreamEvent:
+    def completed(cls) -> Self:
         return cls(StreamEventType.COMPLETED)
 
 

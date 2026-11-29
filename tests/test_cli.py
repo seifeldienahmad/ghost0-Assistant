@@ -1,7 +1,5 @@
 import sys
 
-import pytest
-
 from core.interfaces import ProviderStreamEvent
 from core.models import Response
 from runner.cli import run_cli
@@ -34,13 +32,22 @@ def test_cli_closes_pipeline_after_exit(monkeypatch):
     assert pipeline.closed
 
 
-def test_cli_closes_pipeline_when_pipeline_fails(monkeypatch):
-    pipeline = FakePipeline(fail=True)
-    monkeypatch.setattr("builtins.input", lambda prompt: "hello")
+def test_cli_reports_stream_failure_and_closes_pipeline(monkeypatch):
+    output = CapturedOutput()
+    errors = CapturedOutput()
+    monkeypatch.setattr(sys, "stdout", output)
+    monkeypatch.setattr(sys, "stderr", errors)
+    inputs = iter(["hello", "quit"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(inputs))
 
-    with pytest.raises(RuntimeError, match="pipeline failed"):
-        run_cli(pipeline)
+    class FailingPipeline(FakePipeline):
+        def stream(self, conversation):
+            raise RuntimeError("pipeline failed")
 
+    pipeline = FailingPipeline()
+    run_cli(pipeline)
+
+    assert "Response stream failed: pipeline failed" in errors.content
     assert pipeline.closed
 
 

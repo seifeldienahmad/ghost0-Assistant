@@ -11,12 +11,18 @@ from dotenv import load_dotenv
 from .models import (
     AnthropicConfig,
     Config,
+    DatabaseConfig,
     ExternalDataPolicy,
     GatewayConfig,
     OllamaConfig,
     OllamaModelsConfig,
     OpenAIConfig,
     ProvidersConfig,
+    SQLiteDatabaseConfig,
+    MemoryChromaConfig,
+    MemoryConfig,
+    MemoryEmbeddingConfig,
+    MemoryRetrievalConfig,
 )
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -191,11 +197,7 @@ def load_config(path: str | Path = "config/config.yaml") -> Config:
             and bool(parsed_host.hostname)
             and (
                 (not explicit_port and port is None)
-                or (
-                    explicit_port
-                    and port is not None
-                    and 1 <= port <= 65535
-                )
+                or (explicit_port and port is not None and 1 <= port <= 65535)
             )
             and not parsed_host.username
             and not parsed_host.password
@@ -211,21 +213,21 @@ def load_config(path: str | Path = "config/config.yaml") -> Config:
         )
 
     ollama_config = OllamaConfig(
-                host=host,
-                models=OllamaModelsConfig(
-                    chat=_required_string(
-                        models,
-                        "chat",
-                        "providers.ollama.models",
-                    ),
-                    summarizer=_required_string(
-                        models,
-                        "summarizer",
-                        "providers.ollama.models",
-                    ),
-                ),
-                timeout=_timeout(ollama, "providers.ollama", 300.0),
-            )
+        host=host,
+        models=OllamaModelsConfig(
+            chat=_required_string(
+                models,
+                "chat",
+                "providers.ollama.models",
+            ),
+            summarizer=_required_string(
+                models,
+                "summarizer",
+                "providers.ollama.models",
+            ),
+        ),
+        timeout=_timeout(ollama, "providers.ollama", 300.0),
+    )
 
     anthropic_config = None
     if "anthropic" in providers:
@@ -237,7 +239,8 @@ def load_config(path: str | Path = "config/config.yaml") -> Config:
                 "api_key_env",
                 "providers.anthropic",
                 "ANTHROPIC_API_KEY",
-            ) or "ANTHROPIC_API_KEY",
+            )
+            or "ANTHROPIC_API_KEY",
             base_url=_optional_http_url(
                 anthropic,
                 "base_url",
@@ -249,7 +252,8 @@ def load_config(path: str | Path = "config/config.yaml") -> Config:
                 "max_tokens",
                 "providers.anthropic",
                 1024,
-            ) or 1024,
+            )
+            or 1024,
             temperature=_optional_temperature(
                 anthropic,
                 "providers.anthropic",
@@ -270,7 +274,8 @@ def load_config(path: str | Path = "config/config.yaml") -> Config:
                 "api_key_env",
                 "providers.openai",
                 "OPENAI_API_KEY",
-            ) or "OPENAI_API_KEY",
+            )
+            or "OPENAI_API_KEY",
             base_url=_optional_http_url(
                 openai,
                 "base_url",
@@ -296,12 +301,15 @@ def load_config(path: str | Path = "config/config.yaml") -> Config:
     gateway_config = None
     if "gateway" in providers:
         gateway = _mapping(providers["gateway"], "providers.gateway")
-        base_url = _optional_http_url(
-            gateway,
-            "base_url",
-            "providers.gateway",
-            "http://127.0.0.1:7373/v1",
-        ) or "http://127.0.0.1:7373/v1"
+        base_url = (
+            _optional_http_url(
+                gateway,
+                "base_url",
+                "providers.gateway",
+                "http://127.0.0.1:7373/v1",
+            )
+            or "http://127.0.0.1:7373/v1"
+        )
         if not base_url.startswith("http://127.0.0.1") and not base_url.startswith(
             "http://localhost"
         ):
@@ -335,9 +343,7 @@ def load_config(path: str | Path = "config/config.yaml") -> Config:
                     "Configuration value 'providers.gateway.fallback_tiers' "
                     "must contain lists of non-empty provider names."
                 )
-            fallback_tiers += (
-                tuple(provider_id.strip() for provider_id in tier),
-            )
+            fallback_tiers += (tuple(provider_id.strip() for provider_id in tier),)
         external_allowed_value = gateway.get("external_data_allowed", False)
         if not isinstance(external_allowed_value, bool):
             raise ValueError(
@@ -352,7 +358,8 @@ def load_config(path: str | Path = "config/config.yaml") -> Config:
                 "api_key_env",
                 "providers.gateway",
                 "GHOST0_LLM_GATEWAY_API_KEY",
-            ) or "GHOST0_LLM_GATEWAY_API_KEY",
+            )
+            or "GHOST0_LLM_GATEWAY_API_KEY",
             timeout=_timeout(gateway, "providers.gateway", 120.0),
             port=port_value,
             external_data_allowed=external_allowed_value,
@@ -370,6 +377,158 @@ def load_config(path: str | Path = "config/config.yaml") -> Config:
             "Configuration value "
             "'external_data_policy.allow_external_target_data' must be boolean."
         )
+    explicit_consent = external_policy.get("explicit_operator_consent", False)
+    if not isinstance(explicit_consent, bool):
+        raise ValueError(
+            "Configuration value "
+            "'external_data_policy.explicit_operator_consent' must be boolean."
+        )
+    allow_level_3_remote = external_policy.get("allow_level_3_remote", False)
+    if not isinstance(allow_level_3_remote, bool):
+        raise ValueError(
+            "Configuration value 'external_data_policy.allow_level_3_remote' "
+            "must be boolean."
+        )
+    categories_value = external_policy.get("allowed_categories", [])
+    if not isinstance(categories_value, list) or not all(
+        isinstance(category, str) and category.strip() for category in categories_value
+    ):
+        raise ValueError(
+            "Configuration value "
+            "'external_data_policy.allowed_categories' must be a list "
+            "of non-empty category names."
+        )
+    operations_value = external_policy.get("authorized_external_operations", [])
+    if not isinstance(operations_value, list) or not all(
+        isinstance(operation, str) and operation.strip() and ":" in operation
+        for operation in operations_value
+    ):
+        raise ValueError(
+            "Configuration value 'external_data_policy.authorized_external_operations' "
+            "must be a list of destination:operation entries."
+        )
+    approval_ttl = external_policy.get("approval_ttl_seconds", 300)
+    if (
+        isinstance(approval_ttl, bool)
+        or not isinstance(approval_ttl, (int, float))
+        or approval_ttl <= 0
+    ):
+        raise ValueError(
+            "Configuration value "
+            "'external_data_policy.approval_ttl_seconds' must be positive."
+        )
+    pending_limit = external_policy.get("pending_approval_limit", 100)
+    if (
+        isinstance(pending_limit, bool)
+        or not isinstance(pending_limit, int)
+        or pending_limit <= 0
+    ):
+        raise ValueError(
+            "Configuration value "
+            "'external_data_policy.pending_approval_limit' must be positive."
+        )
+    external_policy_config = ExternalDataPolicy(
+        allow_external_target_data=allow_external,
+        explicit_operator_consent=explicit_consent,
+        allow_level_3_remote=allow_level_3_remote,
+        allowed_categories=tuple(category.strip() for category in categories_value),
+        authorized_external_operations=tuple(
+            operation.strip() for operation in operations_value
+        ),
+        approval_ttl_seconds=float(approval_ttl),
+        pending_approval_limit=pending_limit,
+    )
+
+    database = _mapping(root.get("database", {}), "database")
+    database_backend = str(database.get("backend", "sqlite")).strip().lower()
+    if database_backend != "sqlite":
+        raise ValueError("Configuration value 'database.backend' must be 'sqlite'.")
+    sqlite = _mapping(database.get("sqlite", {}), "database.sqlite")
+    sqlite_path = (
+        _optional_string(
+            sqlite,
+            "path",
+            "database.sqlite",
+            "data/ghost0.db",
+        )
+        or "data/ghost0.db"
+    )
+    sqlite_timeout = _timeout(
+        sqlite,
+        "database.sqlite",
+        30.0,
+    )
+    foreign_keys = sqlite.get("enable_foreign_keys", True)
+    if not isinstance(foreign_keys, bool):
+        raise ValueError(
+            "Configuration value 'database.sqlite.enable_foreign_keys' must be boolean."
+        )
+
+    memory = _mapping(root.get("memory", {}), "memory")
+    memory_enabled = memory.get("enabled", False)
+    if not isinstance(memory_enabled, bool):
+        raise ValueError("Configuration value 'memory.enabled' must be boolean.")
+    memory_backend = str(memory.get("backend", "chromadb")).strip().lower()
+    if memory_backend != "chromadb":
+        raise ValueError("Configuration value 'memory.backend' must be 'chromadb'.")
+    chroma = _mapping(memory.get("chroma", {}), "memory.chroma")
+    chroma_path = (
+        _optional_string(
+            chroma,
+            "persist_directory",
+            "memory.chroma",
+            "data/memory/chroma",
+        )
+        or "data/memory/chroma"
+    )
+    chroma_collection = (
+        _required_string(
+            chroma,
+            "collection_name",
+            "memory.chroma",
+        )
+        if "collection_name" in chroma
+        else "ghost0_memories"
+    )
+    embeddings = _mapping(
+        memory.get("embeddings", {}),
+        "memory.embeddings",
+    )
+    embedding_provider = str(embeddings.get("provider", "ollama")).strip().lower()
+    if embedding_provider != "ollama":
+        raise ValueError(
+            "Configuration value 'memory.embeddings.provider' must be 'ollama'."
+        )
+    embedding_model = (
+        _required_string(
+            embeddings,
+            "model",
+            "memory.embeddings",
+        )
+        if "model" in embeddings
+        else "nomic-embed-text"
+    )
+    embedding_timeout = _timeout(
+        embeddings,
+        "memory.embeddings",
+        30.0,
+    )
+    retrieval = _mapping(memory.get("retrieval", {}), "memory.retrieval")
+    retrieval_limit = retrieval.get("default_limit", 5)
+    if (
+        isinstance(retrieval_limit, bool)
+        or not isinstance(retrieval_limit, int)
+        or retrieval_limit <= 0
+    ):
+        raise ValueError(
+            "Configuration value 'memory.retrieval.default_limit' "
+            "must be a positive integer."
+        )
+    include_unverified = retrieval.get("include_unverified", False)
+    if not isinstance(include_unverified, bool):
+        raise ValueError(
+            "Configuration value 'memory.retrieval.include_unverified' must be boolean."
+        )
 
     return Config(
         providers=ProvidersConfig(
@@ -379,7 +538,30 @@ def load_config(path: str | Path = "config/config.yaml") -> Config:
             ollama=ollama_config,
             gateway=gateway_config,
         ),
-        external_data_policy=ExternalDataPolicy(
-            allow_external_target_data=allow_external
+        external_data_policy=external_policy_config,
+        database=DatabaseConfig(
+            backend=database_backend,
+            sqlite=SQLiteDatabaseConfig(
+                path=sqlite_path,
+                timeout=sqlite_timeout,
+                enable_foreign_keys=foreign_keys,
+            ),
+        ),
+        memory=MemoryConfig(
+            enabled=memory_enabled,
+            backend=memory_backend,
+            chroma=MemoryChromaConfig(
+                persist_directory=chroma_path,
+                collection_name=chroma_collection,
+            ),
+            embeddings=MemoryEmbeddingConfig(
+                provider=embedding_provider,
+                model=embedding_model,
+                timeout=embedding_timeout,
+            ),
+            retrieval=MemoryRetrievalConfig(
+                default_limit=retrieval_limit,
+                include_unverified=include_unverified,
+            ),
         ),
     )

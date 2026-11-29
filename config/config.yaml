@@ -30,3 +30,30 @@ providers:
 
 external_data_policy:
   allow_external_target_data: false
+  explicit_operator_consent: false
+  allow_level_3_remote: false
+  allowed_categories: []
+  authorized_external_operations: []
+  approval_ttl_seconds: 300
+  pending_approval_limit: 100
+
+database:
+  backend: sqlite
+  sqlite:
+    path: data/ghost0.db
+    timeout: 30
+    enable_foreign_keys: true
+
+memory:
+  enabled: false
+  backend: chromadb
+  chroma:
+    persist_directory: data/memory/chroma
+    collection_name: ghost0_memories
+  embeddings:
+    provider: ollama
+    model: nomic-embed-text
+    timeout: 30
+  retrieval:
+    default_limit: 5
+    include_unverified: false
