@@ -26,6 +26,46 @@ def test_gateway_master_key_is_validated_and_redacted():
     assert not GatewayManager._valid_master_key("")
     assert not GatewayManager._valid_master_key("fgk-master-change-me")
     assert not GatewayManager._valid_master_key("sk-not-gateway")
+    assert not GatewayManager._valid_master_key("fgk-master-short")
+
+
+def test_gateway_environment_does_not_inherit_ghost0_secrets(monkeypatch, tmp_path):
+    manager = GatewayManager(tmp_path)
+    monkeypatch.setenv("PATH", "/usr/bin")
+    monkeypatch.setenv("OPENAI_API_KEY", "ghost-openai-secret")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "ghost-anthropic-secret")
+    monkeypatch.setenv("GHOST0_APPROVAL_HMAC_KEY", "ghost-approval-secret")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "unrelated-secret")
+
+    env = manager._gateway_environment()
+
+    assert env["PATH"] == "/usr/bin"
+    assert env["NODE_ENV"] == "development"
+    assert env["HOST"] == "127.0.0.1"
+    assert "MASTER_KEY" not in env
+    assert "ENCRYPTION_KEY" not in env
+    assert not {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GHOST0_APPROVAL_HMAC_KEY", "AWS_SECRET_ACCESS_KEY"} & env.keys()
+    assert not any("secret" in value for value in env.values())
+
+
+def test_gateway_dependency_install_and_build_receive_only_sanitized_env(monkeypatch, tmp_path):
+    project_root, _ = _gateway_project(tmp_path)
+    manager = GatewayManager(project_root)
+    monkeypatch.setenv("PATH", "/usr/bin")
+    monkeypatch.setenv("OPENAI_API_KEY", "host-provider-secret")
+    env = manager._gateway_environment()
+    calls = []
+
+    def fake_run(args, **kwargs):
+        calls.append((args, kwargs))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    manager._install_and_build("/usr/bin/npm", env)
+
+    assert [call[0][1] for call in calls] == ["ci", "run"]
+    assert all(call[1]["env"] == env for call in calls)
+    assert all("OPENAI_API_KEY" not in call[1]["env"] for call in calls)
 
 
 def test_gateway_env_update_is_atomic_and_preserves_other_variables(tmp_path):
@@ -132,6 +172,24 @@ def test_gateway_key_file_is_discovered(monkeypatch, tmp_path):
     assert discovered.startswith("fgk-master-")
     assert discovered != "do-not-copy"
     assert not integration.joinpath(".env").exists()
+
+
+def test_gateway_key_discovery_preserves_existing_key_files(monkeypatch, tmp_path):
+    project_root, integration = _gateway_project(tmp_path)
+    manager = GatewayManager(project_root)
+    manager.key_file.parent.mkdir(parents=True, exist_ok=True)
+    manager.key_file.write_text(json.dumps({"MASTER_KEY": "fgk-master-" + "d" * 32, "ENCRYPTION_KEY": "first"}))
+    other_file = integration / "apps" / "gateway" / "data" / ".gateway-keys.json"
+    other_file.parent.mkdir(parents=True)
+    other_file.write_text(json.dumps({"MASTER_KEY": "fgk-master-" + "e" * 32, "ENCRYPTION_KEY": "second"}))
+    original_key_file = manager.key_file.read_bytes()
+    original_other_file = other_file.read_bytes()
+    monkeypatch.delenv("GHOST0_LLM_GATEWAY_API_KEY", raising=False)
+    monkeypatch.setattr(manager, "_verify_key", lambda key: True)
+
+    assert manager._discover_and_verify_key() == "fgk-master-" + "d" * 32
+    assert manager.key_file.read_bytes() == original_key_file
+    assert other_file.read_bytes() == original_other_file
 
 
 def test_gateway_external_egress_is_denied_by_default(monkeypatch):

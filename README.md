@@ -40,6 +40,8 @@ Implemented:
 - Typed tool contracts, scope validation, permissions, immutable approval
   previews, sanitized audit records, and tool timeouts.
 - Optional local gateway startup and loopback-only key management.
+- Five-level data classification, provider trust metadata, and fail-closed
+  outbound execution policy with one-use Level 2 egress authorization.
 
 Not implemented:
 
@@ -75,6 +77,8 @@ index. Retrieved memory is returned as untrusted data and is never injected as
 system instructions or connected to authorization decisions. Memory storage,
 review, and retrieval services exist, but `main.py` does not connect memory
 retrieval to conversation turns; memory-assisted runtime retrieval is deferred.
+Classification and execution-trust policy are enforced at provider transports;
+the Agent Loop is not implemented.
 
 ## 4. Repository Structure
 
@@ -85,7 +89,7 @@ core/            domain models and interfaces
 evidence/        evidence collection
 integrations/    local gateway manager and pinned upstream submodule
 memory/          memory domain, repositories, embeddings, and retrieval
-persistenc/      SQLite repositories and migrations
+persistence/     SQLite repositories and migrations
 pipeline/        evidence/prompt/provider orchestration
 prompt/          prompt loading and construction
 providers/       Ollama, Anthropic, OpenAI, and gateway adapters
@@ -94,8 +98,6 @@ runner/          Session and CLI
 tools/           contracts, registry, permissions, approval, and audit
 tests/           automated tests
 ```
-
-The spelling of the persistence directory is `persistence/`.
 
 ## 5. System Requirements
 
@@ -202,8 +204,11 @@ providers:
 external_data_policy:
   allow_external_target_data: false
   explicit_operator_consent: false
+  allow_level_3_remote: false
   allowed_categories: []
   authorized_external_operations: []
+  approval_ttl_seconds: 300
+  pending_approval_limit: 100
 
 database:
   backend: sqlite
@@ -244,6 +249,7 @@ Common variables:
 ANTHROPIC_API_KEY
 OPENAI_API_KEY
 GHOST0_LLM_GATEWAY_API_KEY
+GHOST0_APPROVAL_HMAC_KEY
 OLLAMA_HOST
 LOG_LEVEL
 LOG_FILE
@@ -252,6 +258,12 @@ LOG_FILE
 Hosted provider credentials are names in `api_key_env`, not credential values
 in YAML. Missing credentials for an inactive provider do not prevent startup.
 The selected provider may not silently fall back after failure.
+
+`GHOST0_APPROVAL_HMAC_KEY` must contain at least 32 bytes when durable
+approvals are enabled. `GHOST0_LLM_GATEWAY_API_KEY` authenticates Ghost0 to its
+local Gateway only; it is not sent to model providers. The manager passes the
+Gateway only an allowlisted process environment and does not inherit Ghost0's
+provider credentials or approval secret.
 
 Never commit `.env`, real API keys, authorization tokens, or gateway secrets.
 
@@ -334,16 +346,55 @@ accepted. The manager:
 
 - Starts the gateway API if needed.
 - Waits for loopback readiness.
-- Reuses or creates a dedicated gateway key.
+- Requires an authenticated `/v1/models` response before returning a key.
 - Stores the key in the root `.env` with owner-only permissions.
-- Restricts target-data transmission unless explicitly approved.
+- Starts Gateway without placing credentials in process arguments or
+  inheriting Ghost0's provider credentials and approval HMAC key.
 
-No upstream provider is enabled by default in the pinned gateway. The strict
-allowlist is empty and fallback tiers are inert. Provider credentials, terms,
-privacy treatment, and external-data consent are not assumed.
+The Gateway `MASTER_KEY` authenticates Ghost0 to the Gateway. It is distinct
+from `ENCRYPTION_KEY` and upstream provider API keys. Existing valid key
+material is reused; generated persisted keys are owner-only. Rotate Gateway
+and Ghost0 credentials together. A successful local Gateway connection does
+not establish where its selected upstream model runs. Ghost0 marks this
+destination `unknown` and currently denies Gateway inference for every data
+classification. Startup and authentication are implemented; inference remains
+closed at the egress trust boundary.
 
-The gateway submodule is separate upstream code. It is retained under
-`integrations/app-free-llm-gateway/` and not redistributed as Ghost0-owned code.
+The standalone Gateway is a remote-capable proxy and may forward prompts and
+metadata to selected upstream LLM services. It does not guarantee local
+inference. Review provider selection, credentials, and provider data terms
+before using the Gateway outside Ghost0's fail-closed adapter.
+
+The Gateway submodule is separate upstream code. Its license and supplementary
+documentation remain under `integrations/app-free-llm-gateway/`. The checked
+out submodule revision is `180ca2b0f1ee68360d003f56b95260c856e00101`; the root
+Gitlink currently references a different, unavailable recovered commit. The
+manager keeps its expected revision check; history and Gitlink repair are
+handled separately.
+
+### Optional upstream Gateway Compose deployment
+
+The upstream Compose stack is independent of Ghost0's local manager. Gateway
+and dashboard host ports bind to loopback, while PostgreSQL and Redis remain
+inside the Compose network. The Gateway container binds to its isolated bridge
+interface so the sibling web container can reach it. Production startup
+requires `MASTER_KEY`, `ENCRYPTION_KEY`, and `POSTGRES_PASSWORD`; keep
+independently generated values outside source control. Dashboard and API
+addresses are `http://127.0.0.1:3000` and `http://127.0.0.1:7373`.
+
+```bash
+cp integrations/app-free-llm-gateway/.env.example integrations/app-free-llm-gateway/.env
+chmod 600 integrations/app-free-llm-gateway/.env
+export MASTER_KEY="fgk-master-$(openssl rand -hex 16)"
+export ENCRYPTION_KEY="$(openssl rand -hex 32)"
+export POSTGRES_PASSWORD="$(openssl rand -hex 32)"
+export CORS_ORIGIN="http://127.0.0.1:3000"
+docker compose -f integrations/app-free-llm-gateway/docker-compose.yml up --build
+```
+
+Inspect upstream provider configuration and privacy terms before entering
+prompts. Do not connect classified Ghost0 content to this standalone stack
+without an approved egress path.
 
 ## 15. SQLite Persistence
 
@@ -496,6 +547,14 @@ rejected. Memory content cannot authorize a tool or expand scope.
 
 ## 20. Security Model and Trust Boundaries
 
+Gateway routes `/v1/*` require a valid bearer or `x-api-key` virtual key,
+except public health endpoints. `/api/*` requires authentication; mutations,
+configuration, key/log/quota reads, provider health probes, model probes, and
+administrative reporting require an admin key. `/metrics` is disabled or admin
+gated. Bootstrap endpoints return the master key only when explicitly enabled
+in non-production, and wildcard CORS is rejected when that option is enabled.
+Health probes intentionally reveal only process/readiness status.
+
 External target and engagement data is denied by default. Directly constructed
 providers, Ollama embedding clients, and WebResearch require an explicit policy;
 the pipeline factory shares one instance across its provider and collector.
@@ -532,9 +591,8 @@ Ollama remains usable locally when external target-data egress is disabled.
 Local Ollama endpoints remain supported. Remote endpoints require a literal IP
 address, explicit category consent, and `ollama:<ip>:generate`,
 `ollama:<ip>:stream`, or `ollama:<ip>:embeddings` operation authorization.
-Remote hostnames are rejected
-to close the validation/request DNS rebinding gap; remote access over IP still
-depends on network and TLS configuration.
+Remote hostnames are rejected to close the validation/request DNS rebinding
+gap; remote access over IP still depends on network and TLS configuration.
 The policy fails closed for unclassified or sensitive credential data and does
 not claim that arbitrary text is sanitized or anonymized.
 
@@ -556,6 +614,15 @@ not claim that arbitrary text is sanitized or anonymized.
 - Prompt, provider-key, and audit-secret values must not be logged.
 
 Similarity relevance is not factual correctness or confidence.
+
+When remote processing is allowed, provider requests include the selected
+model, message content, and generation parameters; provider credentials go to
+the configured provider endpoint. Web research sends its query to the selected
+search service. Local SQLite/Chroma data stays in the configured local storage
+unless an operator backs it up or configures a remote endpoint. Classification
+heuristics are not complete DLP. The legacy `external_data_policy` remains an
+additional compatibility restriction; it does not override execution-trust
+denials or declassify data.
 
 ## 21. Testing and Validation
 
@@ -587,9 +654,22 @@ Targeted suites:
 /mnt/bigHard/0xSecHead/Projects/ghost0Env/bin/python -m pytest -q tests/test_tool_execution.py
 ```
 
-Tests use mocks and temporary SQLite/ChromaDB directories. They must not
-require real API keys, make paid provider calls, invoke real offensive tools,
-or contact live targets.
+Gateway checks (Node.js 22+), from the submodule directory:
+
+```bash
+cd integrations/app-free-llm-gateway
+npm ci
+npm test --workspace=apps-gateway
+npm run typecheck -w apps-gateway
+npm run lint -w apps-gateway
+npm run build:gateway
+```
+
+Python tests use mocks and temporary SQLite/ChromaDB directories. Gateway
+Vitest tests are run from the submodule. Most provider calls are mocked; a
+small number of gateway tests may access live metadata endpoints or require
+loopback socket binding. Tests must not use real API credentials, make paid
+provider calls, invoke offensive tools, or contact live targets.
 
 The lifecycle integration test uses the installed ChromaDB client with
 deterministic local fake embeddings; it contacts no external embedding service.
@@ -683,9 +763,13 @@ is implemented.
 - Metadata fallback may operate if vector retrieval is unavailable.
 - Real hosted-provider and real gateway connectivity require separate approval
   and credentials.
+- Ghost0-to-Gateway inference is currently denied because the Gateway cannot
+  attest to upstream execution location. Do not bypass this by treating the
+  local process as local inference.
+- A standalone Gateway may forward prompts and metadata to remote providers;
+  its deployment does not guarantee local inference.
 - Provider-native tool calling is not implemented.
 - Memory promotion is explicit; no CLI approval workflow is included.
-- The gateway has no anonymously approved upstream provider pool.
 - No agent loop, autonomous execution, or Web Learning exists.
 
 ## 25. Third-Party Resources and Attribution
@@ -720,24 +804,7 @@ is provided by the respective packages and distributions.
 The complete third-party notice currently maintained for the gateway and
 reference project is `THIRD_PARTY_NOTICES.md`.
 
-## 26. Future Development Boundaries
-
-Future work may add the Agentic Loop or memory-assisted retrieval only after
-separate scope approval. It must not bypass:
-
-- session persistence;
-- scope validation;
-- permission evaluation;
-- explicit human approval;
-- approval operation/session binding;
-- audit integrity;
-- secret and evidence isolation;
-- memory verification boundaries.
-
-No autonomous tool selection, self-modifying policy, live exploitation,
-memory-driven authorization, Web Learning, or autonomous learning is part of
-the current implementation.
-# Data classification and execution trust (Phase 6.2.3)
+## 26. Data Classification and Execution Trust
 
 Ghost0 uses a five-level classification scale. Lower numbers are more
 restrictive. Classification is conservative: absent or malformed labels are
@@ -749,7 +816,7 @@ restrictive. Classification is conservative: absent or malformed labels are
 | 1 | Target, customer, engagement, and sensitive finding data | Local only; configuration cannot downgrade |
 | 2 | Sanitized confidential technical content | Local by default; remote requires exact, one-time authorization |
 | 3 | Internal, non-sensitive operational context | Local; remote is disabled unless organization policy enables it |
-| 4 | Public information with trusted public provenance | Local or remote subject to provider/network policy |
+| 4 | Public information with trusted public provenance | Local; remote only with verified public-source provenance (not implemented) |
 | Unknown | Not established or malformed | Local processing only |
 
 When content combines multiple sources, Ghost0 keeps the most restrictive
@@ -803,3 +870,29 @@ still pass classification and trust preflight only. There is no trusted-host
 approval UI, verified Level 4 provenance, or deterministic sanitizer. These
 restrictions keep Level 2 remote, Level 4 remote, and declassification closed
 unless the required trusted mechanisms are added.
+
+## 27. Roadmap: Agent Loop
+
+**Agent Loop** is the next planned major milestone. Implementation and design
+work have not started. Ghost0 does not currently have an Agent Loop or
+autonomous tool selection. Current development focuses on completing and
+securing the existing foundation first. No future architecture or design
+decisions are implied here.
+
+## 28. Contribution and Maintenance
+
+Keep provider-specific behavior in adapters and preserve the trust boundaries
+between session, persistence, memory, tools, and external services. Changes to
+classification, egress, approvals, authentication, secrets, or provider
+transports need focused regression tests. Review dependency licenses,
+maintenance, transport security, and data handling before adding integrations.
+Never commit local environment files, credentials, database state, or generated
+Gateway keys. Preserve third-party license and attribution notices.
+
+## 29. Future Development Boundaries
+
+Future work must not bypass session persistence, scope validation, permission
+evaluation, explicit human approval, approval operation/session binding, audit
+integrity, secret and evidence isolation, or memory verification boundaries.
+No self-modifying policy, live exploitation, memory-driven authorization, Web
+Learning, or autonomous learning is part of the current implementation.

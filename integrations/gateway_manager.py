@@ -20,6 +20,12 @@ class GatewayStartupError(RuntimeError):
 
 class GatewayManager:
     EXPECTED_COMMIT = "180ca2b0f1ee68360d003f56b95260c856e00101"
+    MINIMUM_NODE_VERSION = (22, 19, 0)
+    _PROCESS_ENV_ALLOWLIST = (
+        "PATH", "HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR",
+        "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "APPDATA",
+        "LOCALAPPDATA",
+    )
 
     def __init__(
         self,
@@ -41,9 +47,11 @@ class GatewayManager:
         npm = shutil.which("npm")
         if not node or not npm:
             raise GatewayStartupError(
-                "Local gateway requires Node.js >=22 and npm >=10."
+                "Local gateway requires Node.js >=22.19.0 and npm >=10."
             )
         self._validate_node_versions(node, npm)
+        if self.data_dir.is_symlink():
+            raise GatewayStartupError("Gateway data directory must not be a symlink.")
         self.data_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(self.data_dir, 0o700)
 
@@ -58,8 +66,8 @@ class GatewayManager:
                 "MASTER_KEY could be discovered or verified."
             )
 
-        self._install_and_build(npm)
         env = self._gateway_environment()
+        self._install_and_build(npm, env)
         try:
             self._process = subprocess.Popen(
                 [npm, "run", "start:gateway", "--silent"],
@@ -148,25 +156,31 @@ class GatewayManager:
             text=True,
             check=False,
         )
-        node_match = re.search(r"(\d+)\.", node_result.stdout.strip())
-        npm_match = re.search(r"(\d+)\.", npm_result.stdout.strip())
+        node_match = re.fullmatch(
+            r"v(\d+)\.(\d+)\.(\d+)(?:[-+].*)?",
+            node_result.stdout.strip(),
+        )
+        npm_match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:[-+].*)?", npm_result.stdout.strip())
         if (
             node_result.returncode != 0
             or npm_result.returncode != 0
             or node_match is None
             or npm_match is None
-            or int(node_match.group(1)) < 22
+            or tuple(map(int, node_match.groups()[:3])) < GatewayManager.MINIMUM_NODE_VERSION
             or int(npm_match.group(1)) < 10
         ):
             raise GatewayStartupError(
-                "The local gateway requires Node.js >=22 and npm >=10."
+                "The local gateway requires Node.js >=22.19.0 and npm >=10 "
+                f"(detected Node.js {node_result.stdout.strip() or 'missing'}, "
+                f"npm {npm_result.stdout.strip() or 'missing'})."
             )
 
-    def _install_and_build(self, npm: str) -> None:
+    def _install_and_build(self, npm: str, env: dict[str, str]) -> None:
         if not (self.integration / "node_modules").is_dir():
             result = subprocess.run(
                 [npm, "ci", "--no-audit", "--no-fund"],
                 cwd=self.integration,
+                env=env,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 check=False,
@@ -182,6 +196,7 @@ class GatewayManager:
             result = subprocess.run(
                 [npm, "run", "build:gateway"],
                 cwd=self.integration,
+                env=env,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 check=False,
@@ -192,23 +207,22 @@ class GatewayManager:
                 )
 
     def _gateway_environment(self) -> dict[str, str]:
-        env = dict(os.environ)
+        # Do not pass Ghost0's credentials, approval material, or unrelated
+        # host configuration into the Gateway process. Start from only the
+        # OS variables needed to locate Node and its runtime directories.
+        env = {
+            name: os.environ[name]
+            for name in self._PROCESS_ENV_ALLOWLIST
+            if name in os.environ
+        }
         example = self.integration / ".env.example"
         if example.is_file():
             for key in dotenv_values(example):
                 if key:
                     env.pop(key, None)
-        for key in (
-            "MASTER_KEY",
-            "ENCRYPTION_KEY",
-            "ANTHROPIC_API_KEYS",
-            "OPENAI_API_KEYS",
-            "CODEX_API_KEYS",
-            "CLAUDE_CODE_API_KEYS",
-        ):
-            env.pop(key, None)
         env.update({
             "PORT": str(self.port),
+            "HOST": "127.0.0.1",
             "NODE_ENV": "development",
             "CORS_ORIGIN": f"http://127.0.0.1:{self.port}",
             "EXPOSE_BOOTSTRAP": "0",
@@ -223,8 +237,6 @@ class GatewayManager:
             "DATABASE_URL": f"file:{self.data_dir / 'gateway.db'}",
             "GHOST0_GATEWAY_DATA_DIR": str(self.data_dir),
             "FALLBACK_TIERS": '[[\"none\"]]',
-            "MASTER_KEY": "fgk-master-change-me-please-generate-a-secure-random-key",
-            "ENCRYPTION_KEY": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
             "LOG_LEVEL": "warn",
         })
         return env
@@ -260,35 +272,19 @@ class GatewayManager:
             self.integration / "apps" / "gateway" / "data" / ".gateway-keys.json",
             self.integration / "data" / ".gateway-keys.json",
         ]
-        persisted_data: dict[str, str] | None = None
         for key_file in key_files:
             if not key_file.is_file():
                 continue
             try:
+                if key_file.is_symlink():
+                    continue
                 data = json.loads(key_file.read_text(encoding="utf-8"))
                 if isinstance(data, dict):
                     candidates.append(str(data.get("MASTER_KEY") or ""))
-                    if persisted_data is None:
-                        persisted_data = {
-                            str(name): str(value)
-                            for name, value in data.items()
-                            if name in {"MASTER_KEY", "ENCRYPTION_KEY"}
-                            and isinstance(value, str)
-                        }
             except (json.JSONDecodeError, OSError):
                 pass
         for candidate in candidates:
             if self._valid_master_key(candidate) and self._verify_key(candidate):
-                if persisted_data:
-                    self.data_dir.mkdir(parents=True, exist_ok=True)
-                    self.key_file.write_text(
-                        json.dumps(persisted_data, indent=2) + "\n",
-                        encoding="utf-8",
-                    )
-                    os.chmod(self.key_file, 0o600)
-                    for key_file in key_files:
-                        if key_file != self.key_file and key_file.is_file():
-                            key_file.unlink()
                 return candidate
         return None
 
@@ -296,12 +292,8 @@ class GatewayManager:
     def _valid_master_key(key: str | None) -> bool:
         if not isinstance(key, str):
             return False
-        normalized = key.strip()
         return (
-            normalized.startswith("fgk-master-")
-            and len(normalized) >= 16
-            and "change-me" not in normalized
-            and "dev-key" not in normalized
+            re.fullmatch(r"fgk-master-[0-9a-fA-F]{32}", key) is not None
         )
 
     def _verify_key(self, key: str) -> bool:
@@ -317,26 +309,47 @@ class GatewayManager:
 
     def _update_ghost_env(self, key: str) -> None:
         env_path = self.project_root / ".env"
+        if env_path.is_symlink():
+            raise GatewayStartupError("Refusing to update a symlinked Ghost0 .env file.")
         original = env_path.read_text(encoding="utf-8") if env_path.exists() else ""
         lines = original.splitlines()
         updated = False
         for index, line in enumerate(lines):
             if re.match(r"^\s*GHOST0_LLM_GATEWAY_API_KEY\s*=", line):
                 existing = line.split("=", 1)[1].strip().strip("\"'")
-                if self._valid_master_key(existing):
+                if existing == key:
                     updated = True
                     break
+                # This variable is exclusively the Gateway credential. Once
+                # the live Gateway has authenticated the discovered key, update
+                # a stale value so Ghost0 does not retain unusable credentials.
                 lines[index] = f"GHOST0_LLM_GATEWAY_API_KEY={key}"
                 updated = True
                 break
         if not updated:
             lines.append(f"GHOST0_LLM_GATEWAY_API_KEY={key}")
         content = "\n".join(lines).rstrip() + "\n"
-        temp = env_path.with_name(f".{env_path.name}.{os.getpid()}.tmp")
-        temp.write_text(content, encoding="utf-8")
-        os.chmod(temp, 0o600)
-        os.replace(temp, env_path)
-        os.chmod(env_path, 0o600)
+        import tempfile
+
+        fd, temp_name = tempfile.mkstemp(prefix=f".{env_path.name}.", suffix=".tmp", dir=env_path.parent)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as temp:
+                temp.write(content)
+                temp.flush()
+                os.fsync(temp.fileno())
+            os.replace(temp_name, env_path)
+            os.chmod(env_path, 0o600)
+        except Exception:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
+            raise
 
     @staticmethod
     def _get_json(url: str, timeout: float) -> dict[str, Any] | None:
