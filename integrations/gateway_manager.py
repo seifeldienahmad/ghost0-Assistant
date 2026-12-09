@@ -19,7 +19,7 @@ class GatewayStartupError(RuntimeError):
 
 
 class GatewayManager:
-    EXPECTED_COMMIT = "180ca2b0f1ee68360d003f56b95260c856e00101"
+    EXPECTED_COMMIT = "b7c03945095f92996a499e5a7b6b4e6b35d48bbb"
     MINIMUM_NODE_VERSION = (22, 19, 0)
     _PROCESS_ENV_ALLOWLIST = (
         "PATH", "HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR",

@@ -103,7 +103,8 @@ tests/           automated tests
 
 - Python 3.11 or newer.
 - Linux or another environment supported by the Python dependencies.
-- Node.js 22+ and npm 10+ only when using the optional local gateway.
+- Node.js 22.19.0 or newer and npm 10 or newer only when using the optional
+  local gateway. This minimum is required by `undici@8.12.3`.
 - No external database server is required.
 - Ollama is optional for hosted providers but required for local Ollama and local
   embedding support.
@@ -341,7 +342,7 @@ structured output as unavailable.
 
 ## 14. Local Gateway Integration
 
-Gateway mode requires Node.js 22+ and npm 10+. Only loopback HTTP URLs are
+Gateway mode requires Node.js 22.19.0 or newer and npm 10 or newer. Only loopback HTTP URLs are
 accepted. The manager:
 
 - Starts the gateway API if needed.
@@ -350,6 +351,11 @@ accepted. The manager:
 - Stores the key in the root `.env` with owner-only permissions.
 - Starts Gateway without placing credentials in process arguments or
   inheriting Ghost0's provider credentials and approval HMAC key.
+- Forces `HOST=127.0.0.1` in the managed process environment, even if a
+  Gateway `.env` file contains `HOST=0.0.0.0`. Standalone Gateway deployments
+  remain responsible for their own documented `HOST` configuration; Compose
+  intentionally bridges the container network and publishes host port 7373
+  only on `127.0.0.1`.
 
 The Gateway `MASTER_KEY` authenticates Ghost0 to the Gateway. It is distinct
 from `ENCRYPTION_KEY` and upstream provider API keys. Existing valid key
@@ -359,6 +365,15 @@ not establish where its selected upstream model runs. Ghost0 marks this
 destination `unknown` and currently denies Gateway inference for every data
 classification. Startup and authentication are implemented; inference remains
 closed at the egress trust boundary.
+
+`MASTER_KEY` generation uses `crypto.randomBytes(16)` and `ENCRYPTION_KEY`
+generation uses `crypto.randomBytes(32)`. Validation requires the documented
+hex formats and minimum lengths, plus rejection of known placeholders and
+obviously repeated or predictable values. It does not estimate general
+entropy or prove that a supplied random-looking key was generated securely;
+operators remain responsible for source and handling of externally supplied
+keys. Existing valid persisted keys are restored without regeneration or
+automatic encryption-key rotation.
 
 The standalone Gateway is a remote-capable proxy and may forward prompts and
 metadata to selected upstream LLM services. It does not guarantee local
@@ -654,7 +669,7 @@ Targeted suites:
 /mnt/bigHard/0xSecHead/Projects/ghost0Env/bin/python -m pytest -q tests/test_tool_execution.py
 ```
 
-Gateway checks (Node.js 22+), from the submodule directory:
+Gateway checks (Node.js 22.19.0 or newer), from the submodule directory:
 
 ```bash
 cd integrations/app-free-llm-gateway
@@ -706,7 +721,7 @@ Use the dedicated interpreter explicitly:
 
 ### Gateway readiness fails
 
-- Confirm Node.js 22+ and npm 10+.
+- Confirm Node.js 22.19.0 or newer and npm 10 or newer.
 - Confirm port 7373 is available or change `providers.gateway.port`.
 - Confirm loopback URL and external-data policy.
 - Inspect only redacted gateway logs; do not expose keys.
