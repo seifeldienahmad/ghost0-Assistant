@@ -1,4 +1,4 @@
 [submodule "integrations/app-free-llm-gateway"]
 	path = integrations/app-free-llm-gateway
-	url = https://github.com/nbhson/app-free-llm-gateway.git
+	url = https://github.com/SeifEldienAhmad/app-free-llm-gateway.git
 	branch = main

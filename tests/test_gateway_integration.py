@@ -1,5 +1,8 @@
 import os
 import json
+import signal
+import subprocess
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -59,8 +62,10 @@ def test_gateway_managed_host_cannot_be_overridden_by_host_environment(monkeypat
     ("node_output", "npm_output", "node_returncode", "npm_returncode", "valid"),
     [
         ("v22.18.0\n", "10.0.0\n", 0, 0, False),
-        ("v22.19.0\n", "10.0.0\n", 0, 0, True),
-        ("v24.0.0\n", "12.0.0\n", 0, 0, True),
+        ("v22.19.0\n", "12.2.1\n", 0, 0, False),
+        ("v22.19.0\n", "12.2.2\n", 0, 0, True),
+        ("v24.0.0\n", "12.0.0\n", 0, 0, False),
+        ("v24.0.0\n", "12.2.2\n", 0, 0, True),
         ("not-a-version\n", "10.0.0\n", 0, 0, False),
         ("v24.0.0\n", "10.0.0\n", 1, 0, False),
         ("v24.0.0\n", "10.0.0\n", 0, 1, False),
@@ -84,6 +89,13 @@ def test_gateway_node_version_validation(
 
 def test_gateway_dependency_install_and_build_receive_only_sanitized_env(monkeypatch, tmp_path):
     project_root, _ = _gateway_project(tmp_path)
+    integration = project_root / "integrations" / "app-free-llm-gateway"
+    (integration / "node_modules").mkdir(parents=True)
+    (integration / "node_modules" / ".package-lock.json").write_text("{}", encoding="utf-8")
+    (integration / "package-lock.json").write_text(
+        json.dumps({"lockfileVersion": 3, "packages": {}}),
+        encoding="utf-8",
+    )
     manager = GatewayManager(project_root)
     monkeypatch.setenv("PATH", "/usr/bin")
     monkeypatch.setenv("OPENAI_API_KEY", "host-provider-secret")
@@ -92,13 +104,19 @@ def test_gateway_dependency_install_and_build_receive_only_sanitized_env(monkeyp
 
     def fake_run(args, **kwargs):
         calls.append((args, kwargs))
+        if len(args) > 1 and args[1] == "run":
+            dist = integration / "apps" / "gateway" / "dist" / "index.js"
+            dist.parent.mkdir(parents=True, exist_ok=True)
+            dist.write_text("export {};\n", encoding="utf-8")
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr("subprocess.run", fake_run)
     manager._install_and_build("/usr/bin/npm", env)
 
     assert [call[0][1] for call in calls] == ["ci", "run"]
-    assert all(call[1]["env"] == env for call in calls)
+    assert all(call[1]["env"]["PATH"] == env["PATH"] for call in calls)
+    assert all(call[1]["env"]["npm_config_strict_allow_scripts"] == "true" for call in calls)
+    assert all(call[1]["env"]["npm_config_ignore_scripts"] == "false" for call in calls)
     assert all("OPENAI_API_KEY" not in call[1]["env"] for call in calls)
 
 
@@ -265,3 +283,270 @@ def test_gateway_external_egress_is_denied_by_default(monkeypatch):
         ProviderInvalidRequestError,
     ):
         provider.generate(prompt)
+
+
+def test_gateway_exact_commit_pin_is_current():
+    assert GatewayManager.EXPECTED_COMMIT == (
+        "10a01ea39e35d278c29643d36faa71cb56d6b6f9"
+    )
+
+
+def test_gateway_health_requires_exact_ready_contract(monkeypatch, tmp_path):
+    manager = GatewayManager(tmp_path)
+    monkeypatch.setattr(manager, "_get_json", lambda *_args, **_kwargs: {"ready": True})
+    assert manager._health_ready()
+    monkeypatch.setattr(manager, "_get_json", lambda *_args, **_kwargs: {"status": "ok"})
+    assert not manager._health_ready()
+    monkeypatch.setattr(manager, "_get_json", lambda *_args, **_kwargs: {"ready": "true"})
+    assert not manager._health_ready()
+
+
+def test_gateway_models_auth_requires_openai_list_contract(monkeypatch, tmp_path):
+    manager = GatewayManager(tmp_path)
+
+    class FakeResponse:
+        status = 200
+        def __enter__(self):
+            return self
+        def __exit__(self, *_args):
+            return False
+        def read(self):
+            return json.dumps({"object": "list", "data": []}).encode("utf-8")
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda *_args, **_kwargs: FakeResponse())
+    assert manager._verify_key("fgk-master-" + "a" * 32)
+
+    class BadResponse(FakeResponse):
+        def read(self):
+            return b'{"ready":true}'
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda *_args, **_kwargs: BadResponse())
+    assert not manager._verify_key("fgk-master-" + "a" * 32)
+
+
+def test_gateway_dependency_state_is_reused(monkeypatch, tmp_path):
+    project_root, integration = _gateway_project(tmp_path)
+    manager = GatewayManager(project_root)
+    (integration / "node_modules").mkdir(parents=True)
+    (integration / "node_modules" / ".package-lock.json").write_text("{}", encoding="utf-8")
+    (integration / "package-lock.json").write_text(
+        json.dumps({"lockfileVersion": 3, "packages": {}}),
+        encoding="utf-8",
+    )
+    dist = integration / "apps" / "gateway" / "dist" / "index.js"
+    dist.parent.mkdir(parents=True)
+    dist.write_text("built", encoding="utf-8")
+    dependency_hash = manager._dependency_fingerprint()
+    build_hash = manager._build_fingerprint(dependency_hash)
+    manager.data_dir.mkdir(parents=True)
+    manager._write_state_marker("dependencies", dependency_hash)
+    manager._write_state_marker("build", build_hash)
+    calls = []
+
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda args, **kwargs: calls.append((args, kwargs))
+        or SimpleNamespace(returncode=0),
+    )
+    manager._install_and_build("/usr/bin/npm", {})
+
+    assert calls == []
+
+
+def test_gateway_dependency_lockfile_change_forces_reinstall(monkeypatch, tmp_path):
+    project_root, integration = _gateway_project(tmp_path)
+    manager = GatewayManager(project_root)
+    (integration / "node_modules").mkdir(parents=True)
+    (integration / "node_modules" / ".package-lock.json").write_text("{}", encoding="utf-8")
+    lock = integration / "package-lock.json"
+    lock.write_text(json.dumps({"lockfileVersion": 3, "packages": {}}), encoding="utf-8")
+    calls = []
+
+    def fake_run(args, **kwargs):
+        calls.append((args, kwargs))
+        if len(args) > 1 and args[1] == "run":
+            dist = integration / "apps" / "gateway" / "dist" / "index.js"
+            dist.parent.mkdir(parents=True, exist_ok=True)
+            dist.write_text("built", encoding="utf-8")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    manager._install_and_build("/usr/bin/npm", {})
+
+    assert calls
+    assert calls[0][0][1] == "ci"
+    assert "--strict-allow-scripts=true" in calls[0][0]
+    assert calls[0][1]["env"]["npm_config_strict_allow_scripts"] == "true"
+    assert calls[0][1]["env"]["npm_config_ignore_scripts"] == "false"
+
+
+def test_gateway_stop_sigterm_success(monkeypatch, tmp_path):
+    manager = GatewayManager(tmp_path)
+
+    class FakeProcess:
+        pid = 1234
+        def poll(self):
+            return None
+        def wait(self, timeout=None):
+            return 0
+
+    process = FakeProcess()
+    manager._process = process
+    signals = []
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: signals.append((pid, sig)))
+
+    manager.stop()
+
+    assert signals == [(1234, signal.SIGTERM)]
+    assert manager._process is None
+
+
+def test_gateway_stop_sigkill_fallback(monkeypatch, tmp_path):
+    manager = GatewayManager(tmp_path)
+
+    class FakeProcess:
+        pid = 4321
+        def poll(self):
+            return None
+        def wait(self, timeout=None):
+            raise subprocess.TimeoutExpired("process", timeout)
+
+    process = FakeProcess()
+    manager._process = process
+    monkeypatch.setattr(os, "killpg", lambda _pid, _sig: None)
+    killed = []
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: killed.append((pid, sig)))
+
+    manager.stop()
+
+    assert (4321, signal.SIGKILL) in killed
+    assert manager._process is None
+
+
+def test_gateway_stop_processlookup_race_is_safe(monkeypatch, tmp_path):
+    manager = GatewayManager(tmp_path)
+
+    class FakeProcess:
+        pid = 55
+        def poll(self):
+            return None
+        def wait(self, timeout=None):
+            raise subprocess.TimeoutExpired("process", timeout)
+        def kill(self):
+            raise ProcessLookupError
+
+    manager._process = FakeProcess()
+    monkeypatch.setattr(os, "killpg", lambda _pid, _sig: (_ for _ in ()).throw(ProcessLookupError()))
+
+    manager.stop()
+
+    assert manager._process is None
+
+
+def test_gateway_startup_cleanup_premature_exit(monkeypatch, tmp_path):
+    project_root, _ = _gateway_project(tmp_path)
+    manager = GatewayManager(project_root)
+    monkeypatch.setattr(manager, "_validate_version", lambda: None)
+    monkeypatch.setattr(manager, "_validate_node_versions", lambda *_: None)
+    monkeypatch.setattr(manager, "_health_ready", lambda: False)
+    monkeypatch.setattr(manager, "_install_and_build", lambda *_: None)
+    monkeypatch.setattr(manager, "_gateway_environment", lambda: {})
+    monkeypatch.setattr(manager, "_wait_ready", lambda: True)
+
+    class FakeProcess:
+        def poll(self):
+            return 1
+        def wait(self, timeout=None):
+            return 1
+
+    process = FakeProcess()
+    monkeypatch.setattr("subprocess.Popen", lambda *args, **kwargs: process)
+
+    stopped = []
+    monkeypatch.setattr(manager, "stop", lambda: stopped.append(True))
+
+    with pytest.raises(GatewayStartupError, match="exited during startup"):
+        manager.start()
+
+    assert stopped == [True]
+
+
+def test_gateway_startup_cleanup_key_discovery_failure(monkeypatch, tmp_path):
+    project_root, _ = _gateway_project(tmp_path)
+    manager = GatewayManager(project_root)
+    monkeypatch.setattr(manager, "_validate_version", lambda: None)
+    monkeypatch.setattr(manager, "_validate_node_versions", lambda *_: None)
+    monkeypatch.setattr(manager, "_health_ready", lambda: False)
+    monkeypatch.setattr(manager, "_install_and_build", lambda *_: None)
+    monkeypatch.setattr(manager, "_gateway_environment", lambda: {})
+    monkeypatch.setattr(manager, "_wait_ready", lambda: True)
+    monkeypatch.setattr(manager, "_discover_and_verify_key", lambda: None)
+
+    class FakeProcess:
+        def poll(self):
+            return None
+        def wait(self, timeout=None):
+            return 0
+
+    process = FakeProcess()
+    monkeypatch.setattr("subprocess.Popen", lambda *args, **kwargs: process)
+    stopped = []
+    monkeypatch.setattr(manager, "stop", lambda: stopped.append(True))
+
+    with pytest.raises(GatewayStartupError, match="MASTER_KEY"):
+        manager.start()
+
+    assert stopped == [True]
+
+
+def test_gateway_startup_cleanup_environment_update_failure(monkeypatch, tmp_path):
+    project_root, _ = _gateway_project(tmp_path)
+    manager = GatewayManager(project_root)
+    monkeypatch.setattr(manager, "_validate_version", lambda: None)
+    monkeypatch.setattr(manager, "_validate_node_versions", lambda *_: None)
+    monkeypatch.setattr(manager, "_health_ready", lambda: False)
+    monkeypatch.setattr(manager, "_install_and_build", lambda *_: None)
+    monkeypatch.setattr(manager, "_gateway_environment", lambda: {})
+    monkeypatch.setattr(manager, "_wait_ready", lambda: True)
+    monkeypatch.setattr(
+        manager,
+        "_discover_and_verify_key",
+        lambda: "fgk-master-" + "a" * 32,
+    )
+
+    def fail_update(_key):
+        raise OSError("cannot replace environment file")
+
+    monkeypatch.setattr(manager, "_update_ghost_env", fail_update)
+
+    class FakeProcess:
+        def poll(self):
+            return None
+        def wait(self, timeout=None):
+            return 0
+
+    process = FakeProcess()
+    monkeypatch.setattr("subprocess.Popen", lambda *args, **kwargs: process)
+    stopped = []
+    monkeypatch.setattr(manager, "stop", lambda: stopped.append(True))
+
+    with pytest.raises(GatewayStartupError, match="Unexpected failure"):
+        manager.start()
+
+    assert stopped == [True]
+
+
+def test_gateway_diagnostics_redact_secrets(tmp_path):
+    manager = GatewayManager(tmp_path)
+    import io
+    manager._diagnostic_file = tempfile.TemporaryFile(mode="w+b")
+    manager._diagnostic_file.write(
+        (
+            "Authorization: Bearer secret-token "
+            "fgk-master-" + "a" * 32
+        ).encode("utf-8")
+    )
+    tail = manager._diagnostic_tail()
+    assert "secret-token" not in tail
+    assert "fgk-master-" not in tail
+    assert "[REDACTED" in tail
