@@ -1,117 +1,101 @@
 # Ghost0 Assistant
 
-Ghost0 Assistant is a local-first Python modular monolith for controlled
-security-assistance workflows. It combines provider-neutral LLM generation,
-session persistence, evidence collection, memory management, tool execution,
-and outbound security controls.
+Ghost0 Assistant is a local-first, CLI-based Python modular monolith for
+controlled security-assistance workflows. It combines Ollama text generation,
+SQLite session persistence, evidence collection, memory lifecycle management,
+governed tool execution, and outbound security controls.
 
-Ghost0 is not an autonomous agent. It does not run an agent loop, automatically
-select or execute tools, learn from conversations, crawl the web, or provide
-exploitation or shell-execution features.
+Ghost0 is not an autonomous agent. It does not select or execute tools
+autonomously, run an agent loop, crawl the web, learn from conversations
+automatically, or provide exploit or shell-execution features.
 
-## Current capabilities
+## Project overview
 
-- Ollama text generation and streaming.
-- Ollama integration for local model inference.
-- SQLite-backed conversation sessions and evidence records.
-- Episodic, semantic, and procedural memory models with explicit review and
-  approval workflows.
-- Optional local embeddings and a persistent local vector index.
-- Typed tool contracts, permission checks, explicit authorization, auditable
-  execution, cancellation, and timeout handling.
-- Conservative data classification, secret detection, and fail-closed
-  execution-trust controls.
+The current product is an interactive, local-first assistant:
 
-The immediate supported runtime provider is Ollama only. Anthropic, OpenAI,
-and Gateway provider implementations remain in the repository as deferred
-future integrations and are not selectable by the active runtime.
+- The Ollama provider is the only selectable runtime provider.
+- Conversations and evidence can be persisted in SQLite.
+- Memory is optional and can be enabled for approved, context-isolated retrieval.
+- Tool contracts and execution remain controlled by scope, permissions,
+  approvals, timeouts, audit, and output validation.
+- Anthropic, OpenAI, and Gateway source implementations remain deferred and
+  unavailable through active runtime configuration.
 
-## Architecture
+The next planned phase is a controlled Agentic Loop and learning foundation.
+Those capabilities are explicitly not implemented in this repository.
 
-Ghost0 uses a modular-monolith architecture:
+## Current architecture
 
 ```text
-CLI -> Session -> Pipeline -> Prompt/Provider
-                  -> Evidence Collector
+CLI
+  -> Session
+  -> Pipeline
+     -> Evidence Collector
+     -> Prompt Builder
+     -> Ollama Provider
+  -> SQLite Persistence
 
-Session -> SQLite persistence
-Memory  -> SQLite and optional local vector storage
-Tools   -> Contracts -> Permissions -> Authorization -> Audit
+Tool Request
+  -> Registry
+  -> Contract Validation
+  -> Scope and Permission Evaluation
+  -> Approval
+  -> Executor
+  -> Output Validation
+  -> Audit
+
+Optional Memory
+  -> SQLite Repository
+  -> Approved, verified retrieval
+  -> Optional Ollama embeddings
+  -> Optional Chroma vector store
 ```
 
-Major areas include:
+| Area | Status |
+|---|---|
+| CLI, Session, Pipeline | Implemented |
+| Ollama generation and streaming | Implemented |
+| SQLite sessions and evidence | Implemented |
+| Memory lifecycle and SQLite repository | Implemented; runtime coverage limited |
+| Memory vector retrieval | Partially implemented |
+| Tool contracts, registry, executor, approvals | Implemented framework; no production tools registered |
+| Evidence collection | Implemented, with policy-controlled DDGS retrieval |
+| Deferred hosted providers | Source exists; unavailable by active configuration |
+| Gateway | Deferred; submodule preserved; no runtime activation |
+| Agentic Loop | Not implemented |
+| Learning/dataset/training pipeline | Not implemented |
 
-- `bootstrap/`: application wiring.
-- `config/`: typed YAML configuration.
-- `core/`: provider interfaces and domain models.
-- `memory/`: memory lifecycle and local retrieval.
-- `persistence/`: local relational storage and migrations.
-- `pipeline/`: conversation, evidence, prompt, and provider orchestration.
-- `prompt/`: prompt loading and construction.
-- `providers/`: Ollama runtime adapter; other provider adapters are deferred.
-- `runner/`: Session and CLI behavior.
-- `security/`: classification, secret detection, and egress controls.
-- `tools/`: contracts, permissions, execution, and audit.
-- `tests/`: unit and integration tests.
+Major modules:
 
-Ghost0 is not microservice-based. It does not require PostgreSQL, Redis, or a
-cloud vector database.
+- `bootstrap/`: service construction and dependency ownership.
+- `config/`: YAML loading and typed configuration.
+- `core/`: provider and domain interfaces.
+- `evidence/` and `retrieval/`: evidence and web research.
+- `memory/`: memory lifecycle, provenance, embeddings, and vector storage.
+- `persistence/`: migrations and SQLite storage.
+- `pipeline/`: evidence, prompt, memory context, and provider orchestration.
+- `prompt/`: templates and prompt assembly.
+- `providers/`: Ollama runtime adapter and deferred provider source.
+- `runner/`: CLI and session lifecycle.
+- `security/`: classification, trust, egress consent, secret detection, and outbound controls.
+- `tools/`: contracts, registry, permissions, approval, execution, and audit.
 
-## Security and trust model
+## Ollama-only runtime support
 
-Ghost0 applies a local-first philosophy and does not treat model output,
-retrieved evidence, or memory content as trusted instructions or authorization.
-
-The project uses data classification and execution-trust controls to reduce
-accidental disclosure. The public policy distinguishes credentials and
-sensitive target data, confidential technical content, internal context,
-public information, and unknown or malformed classifications.
-
-Sensitive and unknown data remains subject to restrictive local-processing
-rules. Remote processing requires the data, destination, and execution model
-to satisfy the applicable trust policy. Classification is heuristic, so it is
-not a complete data-loss-prevention or sanitization system.
-
-Tool execution uses scoped contracts and explicit authorization. Sensitive
-operations require verifiable approval and are audited. Memory content,
-evidence, and provider output cannot expand target scope or authorize tools.
-Secret detection is applied to local persistence and outbound boundaries, but
-it cannot detect every possible credential format.
-
-These controls are intended to reduce risk; they do not make Ghost0 fully
-secure or certify that any remote provider is appropriate for a given data
-classification.
-
-## Installation
-
-Requirements:
-
-- Python 3.11 or newer.
-- Ollama for local Ollama inference or local embeddings.
-- Node.js 22.19.0 or newer and npm 10 or newer only for the optional Gateway
-  integration.
-
-Create an isolated environment:
+Python 3.11 or newer and Ollama are required. Install Ollama separately, then
+pull the configured models:
 
 ```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements-dev.txt
+ollama serve
+ollama pull qwen2.5:7b
+ollama pull qwen2.5:3b
 ```
 
-Runtime dependencies include HTTPX, PyYAML, JSON Schema support,
-`python-dotenv`, and the official Anthropic and OpenAI SDKs. ChromaDB and DDGS
-are optional components for memory and web evidence respectively.
-
-## Configuration
-
-The primary configuration file is [`config/config.yaml`](config/config.yaml).
-
-The default provider is Ollama:
+The default configuration is [`config/config.yaml`](config/config.yaml):
 
 ```yaml
 providers:
   active: ollama
-
   ollama:
     host: "http://localhost:11434"
     timeout: 300
@@ -120,222 +104,247 @@ providers:
       summarizer: qwen2.5:3b
 ```
 
-Supported provider mode: `ollama`. Other provider modes are rejected by
-configuration validation. Ollama credentials and a Gateway installation are not
-required. No remote fallback is performed.
+Only `ollama` is accepted as `providers.active`. Other provider names fail
+configuration validation. Ollama startup does not require Gateway Node
+dependencies, hosted-provider SDK credentials, or a Gateway submodule.
 
-Copy and protect a local environment file if needed:
+Verify Ollama:
+
+```bash
+curl http://127.0.0.1:11434/api/tags
+```
+
+## Installation
+
+Use the existing environment or create a fresh Python environment:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements-dev.txt
+```
+
+Core runtime dependencies are HTTPX, PyYAML, JSON Schema, python-dotenv,
+ChromaDB, and DDGS. Anthropic and OpenAI SDKs are not needed by Ollama-only
+runtime operation and are not installed in core runtime requirements.
+
+Approval replay protection requires a stable HMAC key when SQLite persistent
+approval storage is used:
+
+```bash
+export GHOST0_APPROVAL_HMAC_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+```
+
+For a persistent local environment, copy `.env.example` to `.env`, set that key,
+and restrict file permissions:
 
 ```bash
 cp .env.example .env
 chmod 600 .env
 ```
 
-Never commit real credentials or secrets. Rotate credentials independently
-when they are changed or exposed.
-
-## Ollama and local-first use
-
-Start Ollama and install the configured models:
-
-```bash
-ollama serve
-ollama pull qwen2.5:7b
-ollama pull qwen2.5:3b
-```
-
-The Ollama provider uses the native Ollama chat API and supports synchronous
-and streaming output. For local embeddings, configure an embedding model in
-the memory section of `config/config.yaml`.
-
-Memory is disabled by default:
-
-```yaml
-memory:
-  enabled: false
-```
-
-It can be enabled only after a supported local embedding provider and model are
-configured.
-
-## LLM Gateway integration
-
-The Gateway is deferred and not selectable in the current Ollama-only runtime.
-It remains preserved as a submodule and source implementation for a future
-integration phase. Ghost0 does not start, build, authenticate, or persist
-credentials for Gateway during Ollama operation.
-
-Gateway inference is also not authorized for unknown upstream provenance.
-No provider-attestation protocol is implemented, and no local/remote trust
-status is inferred from the loopback endpoint alone.
-
-## Memory
-
-Memory is optional and disabled by default. It supports:
-
-- Episodic, semantic, and procedural memory categories.
-- Candidate, pending-review, approved, rejected, superseded, and expired states.
-- Separate factual verification and retention approval states.
-- Candidate creation from conversations, evidence, and execution records.
-- Provenance and supersession tracking.
-- SQLite as the authoritative store.
-- An optional local vector index for similarity retrieval.
-
-Memory candidates are not automatically promoted. Verification requires
-independent evidence. Similarity is relevance, not factual correctness.
-Retrieved memory is untrusted context and cannot grant tool authorization or
-expand scope.
-
-The CLI does not provide a memory-management workflow. Memory lifecycle
-operations are available through the Python memory service.
-
-## Evidence and web research
-
-Web evidence collection is triggered only for explicit research or
-current-information requests. It uses the optional DDGS dependency and records
-source information separately from conversation messages.
-
-Evidence is not automatically promoted to trusted instructions or authorization.
-It cannot expand target scope or approve tool execution.
-
-Web collection remains limited to policy-controlled research. It is not
-autonomous web learning or general-purpose crawling.
-
-## Tools and approvals
-
-Ghost0 provides a host-callable tool foundation, independent of the
-conversation pipeline:
-
-- Typed tool contracts with JSON input/output schemas.
-- Exact target-scope validation.
-- Permission evaluation.
-- Explicit, verifiable authorization for sensitive operations.
-- Sanitized audit records.
-- Timeout and cancellation support.
-- Structured execution errors.
-
-No offensive tools are built into the CLI. Provider-native tool calling and an
-agent loop are not implemented.
-
-Tool operations are exposed through the Python Session and Tool Executor APIs,
-not as autonomous CLI actions.
-
-## Persistence
-
-SQLite is the default local relational store. It maintains conversation
-sessions, messages, evidence, memory state and provenance, tool audit records,
-and authorization state.
-
-SQLite is intended for local, single-process use. Ghost0 does not include
-automatic cloud backup or replication.
+Never commit a real HMAC key or credential.
 
 ## Running Ghost0
-
-Run from the repository root:
 
 ```bash
 python3 main.py
 ```
 
-The CLI prompt is:
+The CLI prompt is `0xdaphantom)`. Use `exit`, `quit`, or `kill` to stop.
+`Ctrl+C` interrupts input or an active stream.
 
-```text
-0xdaphantom)
-```
+The Ollama request path uses the guarded HTTP transport, classification,
+execution trust, local/remote destination checks, redirects disabled, retries
+disabled in provider adapters, and exact request-body/destination validation
+where implemented.
 
-Enter a message to generate a streamed response. Use `exit`, `quit`, or `kill`
-to stop. `Ctrl+C` interrupts input or an active stream.
+## Security architecture
 
-Successful turns are committed only after provider completion and local
-persistence succeed. A failed or interrupted turn does not commit partial
-assistant output.
+Classification levels:
+
+- `level_0`: credentials and highly sensitive target data.
+- `level_1`: engagement, target, finding, private-network, or source-code context.
+- `level_2`: confidential technical or sanitized context requiring scoped consent.
+- `level_3`: internal, unverified, or derived context.
+- `level_4`: attested public context.
+- `unknown`: malformed or unclassified content, restricted from remote use.
+
+Classification is heuristic and is not complete DLP or a security certification.
+Critical and unknown data remains subject to restrictive local-processing rules.
+
+Tool execution requires:
+
+- A registered, validated contract.
+- JSON Schema input and output validation.
+- Exact engagement scope for scoped targets.
+- Permission evaluation.
+- Optional explicit approval.
+- HMAC-bound operation fingerprints.
+- Durable one-use approval consumption for persisted executions.
+- Timeout/cancellation propagation.
+- Audit and secret redaction.
+
+The production tool registry is currently empty. No offensive tools are
+registered, and no provider-native tool calling or agent loop is exposed.
+
+Evidence and memory content are untrusted context. Evidence provenance is
+preserved in records and memory provenance is evidence-linked where applicable.
+Approved memory retrieval is the only memory state considered in prompt context;
+candidate memory is excluded. Similarity is relevance, not truth.
+
+## Persistence and memory
+
+SQLite is the authoritative store for:
+
+- Sessions and conversation turns.
+- Evidence records.
+- Memory lifecycle, revisions, provenance, and outbox state.
+- Tool execution and approval records.
+- Egress consent records.
+
+Memory is disabled by default. When enabled, it uses SQLite plus optional
+Ollama embeddings and Chroma. Candidate and pending-memory states are not
+trusted context. Retrieved records require the configured session/engagement
+scope and remain labeled as memory evidence.
+
+Implementation and verification gaps may remain in model/dimension reconciliation
+and live memory/pipeline recovery. These should not be represented as a fully
+completed runtime guarantee.
+
+## Evidence and web research
+
+Web evidence is collected only for explicit research or freshness questions.
+DDGS is an optional dependency. Its third-party transport is not currently
+routed through Ghost0's guarded HTTP transport, so complete redirect, retry,
+DNS, and private-address enforcement cannot be claimed for that path.
+
+External evidence is retained as data, not instructions or authorization.
+
+## Provider and network limitations
+
+Ollama:
+
+- Uses the native Ollama chat API.
+- Supports synchronous and streaming generation.
+- Uses guarded HTTP transport and fail-closed trust checks.
+- A connection failure is local and does not trigger provider fallback.
+
+Deferred providers:
+
+- Anthropic and OpenAI source implementations remain in the repository.
+- Gateway source and submodule remain for future work.
+- None is selectable through active runtime configuration.
+- Gateway remains disabled because upstream provider provenance is unknown.
+- Gateway, Anthropic, or OpenAI credentials must not be required for Ollama.
+
+## Next development phase
+
+### Agentic Loop
+
+The existing foundations for a later loop are:
+
+- Ready for reuse: Session, Pipeline, Ollama provider contract, evidence,
+  SQLite persistence, classification, tool contracts, registry, executor,
+  approvals, audit, and cancellation boundaries.
+- Requires limited extension: memory context injection, structured observation
+  state, bounded plan representation, loop budgets, and evaluation state.
+- Further testing: cross-system cancellation, partial streaming persistence,
+  memory recovery, and end-to-end authorization replay.
+- Architectural blocker: no production tools are registered and no bounded
+  planning/orchestration layer exists.
+
+The future loop must use existing services and must not bypass scope,
+authorization, approval, classification, or provider security boundaries.
+
+### Learning foundation
+
+Future learning work must separate:
+
+- RAG from fine-tuning.
+- Training data from evaluation data.
+- Raw ingestion from validated, attributable datasets.
+- Public-source provenance from unverified or sensitive source material.
+
+Required controls include licensing review, source attribution, PII and secret
+filtering, deduplication, train/validation/test isolation, dataset versioning,
+model versioning, experiment tracking, and local Ollama compatibility.
+Untrusted security data must never become executable instructions by ingestion.
+No dataset, training pipeline, GPU framework, or fine-tuning implementation
+exists in the current repository.
 
 ## Testing
 
-Install development dependencies and run:
+Install development dependencies:
 
 ```bash
 python3 -m pip install -r requirements-dev.txt
-python3 -m pytest -q
 ```
 
-Additional validation commands:
+Run validation:
 
 ```bash
+python3 -m pytest -q
 python3 -m compileall -q .
+ruff format --check .
+ruff check .
 git diff --check
 ```
 
-Provider tests commonly use mocks. Persistence and memory tests use temporary
-local storage. Live hosted providers and the Gateway require separate operator
-credentials and network access.
+Tests use mocks or temporary local storage unless they are explicitly live
+tests. Do not use real credentials or paid provider calls in automated tests.
 
-Gateway tests, if enabled, run from the submodule:
+## Live validation
+
+The Ollama daemon may be verified independently:
 
 ```bash
-cd integrations/app-free-llm-gateway
-npm ci
-npm test --workspace=apps-gateway
-npm run typecheck -w apps-gateway
-npm run lint -w apps-gateway
-npm run build:gateway
+curl http://127.0.0.1:11434/api/tags
+curl -sS -H 'Content-Type: application/json' \
+  -d '{"model":"qwen2.5:7b","messages":[{"role":"user","content":"Reply with: GHOST0 PIPELINE TEST PASSED"}],"stream":false}' \
+  http://127.0.0.1:11434/api/chat
 ```
 
-Do not use real credentials or paid provider calls in automated tests.
+The CLI requires a stable approval HMAC key in environments with durable
+SQLite approval storage:
+
+```bash
+export GHOST0_APPROVAL_HMAC_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+python3 main.py
+```
+
+## Known limitations
+
+- No Agentic Loop or autonomous tool selection.
+- No production tools are registered.
+- Memory runtime and vector recovery require broader live verification.
+- DDGS uses a separate third-party transport, not the guarded HTTP transport.
+- Gateway upstream provenance is unknown and Gateway inference is disabled.
+- Classification and secret detection are heuristic.
+- SQLite is intended for local, single-process use.
+- The repository does not provide interactive trusted-host approval UI.
 
 ## Project structure
 
 ```text
 bootstrap/       application wiring
-config/          YAML configuration
+config/          YAML and typed configuration
 core/            interfaces and domain models
 evidence/        evidence collection
-integrations/    optional Gateway integration
+integrations/    deferred Gateway submodule
 memory/          memory lifecycle and retrieval
-persistence/     local relational storage
+persistence/     SQLite and migrations
 pipeline/        orchestration
 prompt/          prompt construction
-providers/       provider adapters
+providers/       Ollama and deferred provider source
 retrieval/       web research
-runner/          Session and CLI
-security/        classification and execution trust
-tools/           contracts, permissions, and audit
+runner/          CLI and session lifecycle
+security/        classification, trust, and outbound policy
+tools/           contracts, permissions, execution, and audit
 tests/           automated tests
 ```
 
-## Known limitations
+## Historical reports
 
-- No agent loop or autonomous tool selection is implemented.
-- Provider-native tool calling and structured-output orchestration are not
-  implemented.
-- Memory promotion and verification require explicit operations.
-- Memory retrieval is not connected to the default conversation runtime.
-- Secret and classification detection are heuristic, not complete DLP.
-- An interactive trusted-host approval UI is not currently included.
-- Public-provenance verification and deterministic sanitization are not
-  implemented.
-- Gateway inference is not currently available for unknown upstream locations.
-- A standalone Gateway may send data to remote providers.
-- Hosted-provider use requires operator credentials and external network
-  approval.
-- SQLite is intended for local, single-process use.
-
-## Development status
-
-The current foundation includes provider streaming, SQLite sessions,
-classification and trust controls, memory lifecycle management, evidence
-collection, tool contracts, auditable execution, and explicit authorization.
-
-The next major planned area is an agent loop, but it has not been implemented.
-Future work must preserve scope validation, approval, audit, and outbound
-security boundaries.
-
-## Third-party notices
-
-The optional
-[`app-free-llm-gateway`](integrations/app-free-llm-gateway/) submodule remains
-maintained by its upstream author and retains its upstream license notice.
-Ghost0 does not own or claim that upstream source.
-
-Dependency and reference-attribution notes are maintained in
+Historical implementation reports are not maintained project documentation.
+The README is the authoritative project reference. Legal notices remain in
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

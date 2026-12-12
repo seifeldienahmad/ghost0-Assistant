@@ -1,10 +1,6 @@
 # Supported Python: 3.11+ (uses enum.StrEnum).
-# Optional runtime dependencies
-chromadb
-ddgs
+# Core Ollama runtime dependencies
 httpx
 PyYAML
 jsonschema
-anthropic
-openai
 python-dotenv

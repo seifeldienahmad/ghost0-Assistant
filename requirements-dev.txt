@@ -1,5 +1,9 @@
 -r requirements.txt
 
+chromadb
+ddgs
+anthropic
+openai
 black
 ruff
 mypy
