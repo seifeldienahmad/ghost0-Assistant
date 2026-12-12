@@ -116,38 +116,46 @@ curl http://127.0.0.1:11434/api/tags
 
 ## Installation
 
-Use the existing environment or create a fresh Python environment:
+Python 3.11 or newer is required. Install the core runtime dependencies with:
 
 ```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements-dev.txt
+python3 -m pip install -r requirements.txt
 ```
 
-Core runtime dependencies are HTTPX, PyYAML, JSON Schema, python-dotenv,
-ChromaDB, and DDGS. Anthropic and OpenAI SDKs are not needed by Ollama-only
-runtime operation and are not installed in core runtime requirements.
-
-For a persistent local environment, copy `.env.example` to `.env`, set that key,
-and restrict file permissions:
+For development and optional integrations, install:
 
 ```bash
-cp .env.example .env
-chmod 600 .env
+python3 -m pip install -r requirements-dev.txt
 ```
-Approval replay protection requires a stable HMAC key when SQLite persistent
-approval storage is used:
+
+`requirements-dev.txt` includes the core requirements plus development tools,
+optional ChromaDB memory and DDGS retrieval dependencies, and Anthropic/OpenAI
+SDKs retained for deferred provider implementations. ChromaDB, DDGS, and the
+hosted-provider SDKs are not required for normal Ollama CLI startup. Anthropic
+and OpenAI are not currently supported or selectable runtime providers.
+
+The CLI loads `.env` from the repository root. To use a persistent local
+approval key, run the following from the repository root. The script creates
+`.env` from `.env.example` when needed, preserves other entries, does not print
+the secret, preserves an existing non-empty key rather than rotating it, and
+sets `.env` permissions to `600`:
 
 ```bash
 python3 - <<'PY'
+from io import StringIO
 from pathlib import Path
 import os
 import secrets
+from dotenv import dotenv_values
+
+os.umask(0o077)
 
 env_file = Path(".env")
 template = Path(".env.example")
 
 if env_file.exists():
     lines = env_file.read_text(encoding="utf-8").splitlines()
+    os.chmod(env_file, 0o600)
 else:
     lines = (
         template.read_text(encoding="utf-8").splitlines()
@@ -156,33 +164,70 @@ else:
     )
 
 key_name = "GHOST0_APPROVAL_HMAC_KEY"
-existing = [
-    line.split("=", 1)[1].strip()
-    for line in lines
-    if line.strip().startswith(key_name + "=")
+matching_lines = [
+    line for line in lines if line.strip().startswith(key_name + "=")
 ]
+entries = [
+    (line, dotenv_values(stream=StringIO(line)).get(key_name))
+    for line in matching_lines
+]
+existing_values = {value for _, value in entries if value}
 
-if any(existing):
-    raise SystemExit("An HMAC key already exists. Refusing to rotate it.")
+if len(existing_values) > 1:
+    raise SystemExit(
+        "Conflicting non-empty HMAC key entries found. Resolve them manually; "
+        "no key was changed."
+    )
+
+if existing_values:
+    existing_line = next(line for line, value in entries if value)
+    if len(matching_lines) > 1:
+        updated_lines = []
+        added_key = False
+        for line in lines:
+            if line.strip().startswith(key_name + "="):
+                if not added_key:
+                    updated_lines.append(existing_line)
+                    added_key = True
+            else:
+                updated_lines.append(line)
+        env_file.write_text("\n".join(updated_lines) + "\n", encoding="utf-8")
+        os.chmod(env_file, 0o600)
+    print("Existing non-empty HMAC key preserved; no rotation performed.")
+    raise SystemExit(0)
 
 new_key = secrets.token_hex(32)
-updated = False
-
-for index, line in enumerate(lines):
+updated_lines = []
+added_key = False
+for line in lines:
     if line.strip().startswith(key_name + "="):
-        lines[index] = f"{key_name}={new_key}"
-        updated = True
-        break
+        if not added_key:
+            updated_lines.append(f"{key_name}={new_key}")
+            added_key = True
+    else:
+        updated_lines.append(line)
+if not added_key:
+    updated_lines.append(f"{key_name}={new_key}")
 
-if not updated:
-    lines.append(f"{key_name}={new_key}")
-
-env_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+env_file.write_text("\n".join(updated_lines) + "\n", encoding="utf-8")
 os.chmod(env_file, 0o600)
 
 print("HMAC key generated and saved to .env")
 print("Permissions: 600")
 PY
+```
+
+SQLite-backed durable approval storage requires `GHOST0_APPROVAL_HMAC_KEY` to
+contain at least 32 bytes. Without a durable store, the executor may generate
+an ephemeral in-memory key; it is not persistent across process restarts.
+`load_dotenv(..., override=False)` means an existing shell variable takes
+precedence over the value in repository-root `.env`. In particular, an
+explicitly defined but empty shell variable shadows a valid `.env` key and
+fails key validation. To use the `.env` value in that shell, clear the
+variable before starting Ghost0:
+
+```bash
+unset GHOST0_APPROVAL_HMAC_KEY
 ```
 
 Never commit a real HMAC key or credential.
