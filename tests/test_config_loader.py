@@ -1,5 +1,5 @@
-from pathlib import Path
 import os
+from pathlib import Path
 
 import pytest
 
@@ -241,6 +241,36 @@ def test_gateway_rejects_non_loopback_endpoint(tmp_path):
         load_config(path)
 
 
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "http://127.0.0.1.evil.example/v1",
+        "http://localhost.evil.example/v1",
+        "http://127.0.0.1:7374/v1",
+        "http://127.0.0.1/v1?redirect=https://evil.example",
+        "http://127.0.0.1:7373/evil",
+    ],
+)
+def test_gateway_rejects_malformed_or_mismatched_loopback_urls(tmp_path, base_url):
+    path = _write_config(
+        tmp_path / "config.yaml",
+        "providers:\n"
+        "  active: gateway\n"
+        "  ollama:\n"
+        "    host: http://localhost:11434\n"
+        "    models:\n"
+        "      chat: local-model\n"
+        "      summarizer: summary-model\n"
+        "  gateway:\n"
+        f"    base_url: {base_url}\n"
+        "    port: 7373\n"
+        "    model: auto\n",
+    )
+
+    with pytest.raises(ValueError):
+        load_config(path)
+
+
 def test_root_dotenv_is_loaded_without_overriding_external_environment(
     monkeypatch,
     tmp_path,
@@ -249,8 +279,7 @@ def test_root_dotenv_is_loaded_without_overriding_external_environment(
 
     monkeypatch.setattr(loader, "_PROJECT_ROOT", tmp_path)
     tmp_path.joinpath(".env").write_text(
-        "GHOST0_LLM_GATEWAY_API_KEY=root-value\n"
-        "DOTENV_TEST_VALUE=root-default\n",
+        "GHOST0_LLM_GATEWAY_API_KEY=root-value\nDOTENV_TEST_VALUE=root-default\n",
         encoding="utf-8",
     )
     monkeypatch.setenv(

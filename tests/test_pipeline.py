@@ -2,9 +2,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from core.models import Conversation, Prompt, Response
-from core.models.evidence_collection import EvidenceCollection
 from core.interfaces import ProviderStreamEvent
+from core.models import Conversation, Message, Prompt, Response, Role
+from core.models.evidence_collection import EvidenceCollection
 from pipeline import Pipeline
 
 
@@ -88,3 +88,52 @@ def test_stream_uses_existing_pipeline_stages_and_provider_stream():
     evidence_collector.collect.assert_called_once_with(conversation)
     prompt_builder.build.assert_called_once_with(conversation, evidence)
     provider.stream.assert_called_once_with(prompt)
+
+
+def test_verified_memory_is_retrieved_in_context_and_added_as_untrusted_evidence():
+    conversation = Conversation()
+    conversation.session_id = "session-1"
+    conversation.add(Message(role=Role.USER, content="repeat the approved fact"))
+    evidence_collector = Mock()
+    evidence_collector.collect.return_value = EvidenceCollection()
+    prompt_builder = Mock()
+    prompt_builder.build.return_value = Prompt(messages=[])
+    provider = Mock()
+    provider.generate.return_value = Response("done")
+    memory = Mock()
+    memory.retrieve_memories.return_value = (
+        {
+            "memory_id": "memory-1",
+            "content": {"fact": "approved"},
+            "verification_status": "verified",
+            "provenance": [
+                {
+                    "source_type": "evidence",
+                    "source_id": "evidence-1",
+                    "session_id": "session-1",
+                    "evidence_id": "evidence-1",
+                    "execution_id": None,
+                }
+            ],
+        },
+    )
+    pipeline = Pipeline(
+        evidence_collector,
+        prompt_builder,
+        provider,
+        memory_service=memory,
+    )
+
+    pipeline.run(conversation)
+
+    memory.retrieve_memories.assert_called_once()
+    kwargs = memory.retrieve_memories.call_args.kwargs
+    assert kwargs["context"] == {
+        "customer_id": "local",
+        "engagement_id": "session-1",
+    }
+    assert kwargs["include_unverified"] is False
+    evidence = prompt_builder.build.call_args.args[1]
+    assert len(evidence) == 1
+    assert evidence.evidences[0].evidence_type == "memory"
+    assert evidence.evidences[0].source == "ghost0-memory"

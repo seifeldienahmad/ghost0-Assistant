@@ -2,7 +2,7 @@ from security.classification import ClassificationEngine
 from security.execution_trust import (
     ExecutionLocation,
     ExecutionTrustPolicy,
-    ProviderTrustMetadata,
+    adapter_trust_metadata,
 )
 
 
@@ -31,13 +31,13 @@ class WebResearch:
             )
         ).evaluate(
             classification,
-            ProviderTrustMetadata(
+            adapter_trust_metadata(
                 "ddgs",
-                "web_search",
+                "https://duckduckgo.com",
                 ExecutionLocation.REMOTE,
-                "configured DDGS search provider",
-                True,
-                "provider-defined",
+                provider_type="web_search_adapter",
+                requires_network=True,
+                data_residency="provider-defined",
                 supported_classification_levels=(2, 3, 4),
             ),
             "search",

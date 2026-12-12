@@ -1,8 +1,16 @@
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from enum import StrEnum
 from typing import Any
 from uuid import uuid4
+
 from security.classification import DataClassification, deserialize_classification
+
+
+class EvidenceStatus(StrEnum):
+    DISCOVERED = "discovered"
+    VALIDATED = "validated"
+    PERSISTED = "persisted"
 
 
 @dataclass(slots=True)
@@ -16,6 +24,7 @@ class Evidence:
     metadata: dict[str, Any] = field(default_factory=dict)
     classification: DataClassification = DataClassification.UNKNOWN
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    status: EvidenceStatus = EvidenceStatus.DISCOVERED
 
     def __post_init__(self) -> None:
         self.classification = deserialize_classification(self.classification)

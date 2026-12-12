@@ -13,6 +13,7 @@ _MIGRATIONS = (
     (5, "005_authorization_grants.sql"),
     (6, "006_classification_trust.sql"),
     (7, "007_classification_history.sql"),
+    (8, "008_evidence_status.sql"),
 )
 
 
@@ -27,10 +28,7 @@ def migrate(connection: sqlite3.Connection) -> int:
         """
     )
     versions = {
-        row[0]
-        for row in connection.execute(
-            "SELECT version FROM schema_migrations"
-        )
+        row[0] for row in connection.execute("SELECT version FROM schema_migrations")
     }
 
     latest_known = _MIGRATIONS[-1][0]
@@ -49,9 +47,7 @@ def migrate(connection: sqlite3.Connection) -> int:
         name = filename.removesuffix(".sql")
         try:
             connection.executescript(
-                "BEGIN IMMEDIATE;\n"
-                + sql
-                + "\nINSERT INTO schema_migrations"
+                "BEGIN IMMEDIATE;\n" + sql + "\nINSERT INTO schema_migrations"
                 "(version, name, applied_at) VALUES("
                 f"{version}, '{name}', "
                 "strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));\n"

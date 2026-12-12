@@ -1,5 +1,5 @@
-import os
 import json
+import os
 import signal
 import subprocess
 import tempfile
@@ -23,9 +23,7 @@ def _gateway_project(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def test_gateway_master_key_is_validated_and_redacted():
-    assert GatewayManager._valid_master_key(
-        "fgk-master-" + ("a" * 32)
-    )
+    assert GatewayManager._valid_master_key("fgk-master-" + ("a" * 32))
     assert not GatewayManager._valid_master_key("")
     assert not GatewayManager._valid_master_key("fgk-master-change-me")
     assert not GatewayManager._valid_master_key("sk-not-gateway")
@@ -45,13 +43,23 @@ def test_gateway_environment_does_not_inherit_ghost0_secrets(monkeypatch, tmp_pa
     assert env["PATH"] == "/usr/bin"
     assert env["NODE_ENV"] == "development"
     assert env["HOST"] == "127.0.0.1"
-    assert "MASTER_KEY" not in env
-    assert "ENCRYPTION_KEY" not in env
-    assert not {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GHOST0_APPROVAL_HMAC_KEY", "AWS_SECRET_ACCESS_KEY"} & env.keys()
+    assert env["MASTER_KEY"].startswith("fgk-master-")
+    assert len(env["ENCRYPTION_KEY"]) == 64
+    assert (
+        not {
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "GHOST0_APPROVAL_HMAC_KEY",
+            "AWS_SECRET_ACCESS_KEY",
+        }
+        & env.keys()
+    )
     assert not any("secret" in value for value in env.values())
 
 
-def test_gateway_managed_host_cannot_be_overridden_by_host_environment(monkeypatch, tmp_path):
+def test_gateway_managed_host_cannot_be_overridden_by_host_environment(
+    monkeypatch, tmp_path
+):
     manager = GatewayManager(tmp_path)
     monkeypatch.setenv("HOST", "0.0.0.0")
     env = manager._gateway_environment()
@@ -76,7 +84,9 @@ def test_gateway_node_version_validation(
 ):
     def fake_run(args, **kwargs):
         if args[-1].endswith("node") or args[0].endswith("node"):
-            return SimpleNamespace(stdout=node_output, stderr="", returncode=node_returncode)
+            return SimpleNamespace(
+                stdout=node_output, stderr="", returncode=node_returncode
+            )
         return SimpleNamespace(stdout=npm_output, stderr="", returncode=npm_returncode)
 
     monkeypatch.setattr("subprocess.run", fake_run)
@@ -87,11 +97,15 @@ def test_gateway_node_version_validation(
             GatewayManager._validate_node_versions("/usr/bin/node", "/usr/bin/npm")
 
 
-def test_gateway_dependency_install_and_build_receive_only_sanitized_env(monkeypatch, tmp_path):
+def test_gateway_dependency_install_and_build_receive_only_sanitized_env(
+    monkeypatch, tmp_path
+):
     project_root, _ = _gateway_project(tmp_path)
     integration = project_root / "integrations" / "app-free-llm-gateway"
     (integration / "node_modules").mkdir(parents=True)
-    (integration / "node_modules" / ".package-lock.json").write_text("{}", encoding="utf-8")
+    (integration / "node_modules" / ".package-lock.json").write_text(
+        "{}", encoding="utf-8"
+    )
     (integration / "package-lock.json").write_text(
         json.dumps({"lockfileVersion": 3, "packages": {}}),
         encoding="utf-8",
@@ -115,7 +129,9 @@ def test_gateway_dependency_install_and_build_receive_only_sanitized_env(monkeyp
 
     assert [call[0][1] for call in calls] == ["ci", "run"]
     assert all(call[1]["env"]["PATH"] == env["PATH"] for call in calls)
-    assert all(call[1]["env"]["npm_config_strict_allow_scripts"] == "true" for call in calls)
+    assert all(
+        call[1]["env"]["npm_config_strict_allow_scripts"] == "true" for call in calls
+    )
     assert all(call[1]["env"]["npm_config_ignore_scripts"] == "false" for call in calls)
     assert all("OPENAI_API_KEY" not in call[1]["env"] for call in calls)
 
@@ -137,7 +153,7 @@ def test_gateway_env_update_is_atomic_and_preserves_other_variables(tmp_path):
     assert oct(env_path.stat().st_mode & 0o777) == "0o600"
 
 
-def test_gateway_existing_process_is_reused_without_starting_duplicate(
+def test_gateway_existing_listener_is_never_reused(
     monkeypatch,
     tmp_path,
 ):
@@ -147,16 +163,41 @@ def test_gateway_existing_process_is_reused_without_starting_duplicate(
     monkeypatch.setattr(manager, "_validate_version", lambda: None)
     monkeypatch.setattr(manager, "_validate_node_versions", lambda *_: None)
     monkeypatch.setattr(manager, "_health_ready", lambda: True)
-    key = "fgk-master-" + ("b" * 32)
-    monkeypatch.setattr(manager, "_discover_and_verify_key", lambda: key)
-    update_calls = []
-    monkeypatch.setattr(manager, "_update_ghost_env", update_calls.append)
+    with pytest.raises(
+        GatewayStartupError,
+        match="already occupied",
+    ):
+        manager.start()
 
-    discovered = manager.start()
 
-    assert discovered == key
+def test_gateway_rejects_occupied_port_without_starting_process(monkeypatch, tmp_path):
+    project_root, _ = _gateway_project(tmp_path)
+    manager = GatewayManager(project_root)
+    monkeypatch.setattr(manager, "_validate_version", lambda: None)
+    monkeypatch.setattr(manager, "_validate_node_versions", lambda *_: None)
+    monkeypatch.setattr(manager, "_health_ready", lambda: False)
+    monkeypatch.setattr(manager, "_port_available", lambda: False)
+
+    popen_called = []
+    monkeypatch.setattr(
+        "subprocess.Popen",
+        lambda *args, **kwargs: popen_called.append((args, kwargs)),
+    )
+
+    with pytest.raises(GatewayStartupError, match="already occupied"):
+        manager.start()
+
+    assert popen_called == []
+    assert manager.state == "failed"
+
+
+def test_gateway_repeated_stop_is_idempotent(monkeypatch, tmp_path):
+    manager = GatewayManager(tmp_path)
+    assert manager.state == "stopped"
+    manager.stop()
+    manager.close()
+    assert manager.state == "stopped"
     assert manager._process is None
-    assert update_calls == [key]
 
 
 def test_gateway_readiness_timeout_stops_owned_process(
@@ -179,7 +220,7 @@ def test_gateway_readiness_timeout_stops_owned_process(
     monkeypatch.setattr(
         manager,
         "_gateway_environment",
-        lambda: {},
+        dict,
     )
 
     class FakeProcess:
@@ -206,40 +247,47 @@ def test_gateway_does_not_stop_unrelated_process_on_close(tmp_path):
     assert manager._process is None
 
 
-def test_gateway_key_file_is_discovered(monkeypatch, tmp_path):
+def test_gateway_key_discovery_uses_only_managed_runtime_key(monkeypatch, tmp_path):
     project_root, integration = _gateway_project(tmp_path)
     manager = GatewayManager(project_root)
-    manager.key_file.parent.mkdir(parents=True, exist_ok=True)
-    manager.key_file.write_text(
-        json.dumps({
-            "MASTER_KEY": "fgk-master-" + ("c" * 32),
-            "ENCRYPTION_KEY": "do-not-copy",
-        }),
-        encoding="utf-8",
-    )
+
+    class FakeProcess:
+        def poll(self):
+            return None
+
+    manager._process = FakeProcess()
     monkeypatch.setattr(manager, "_verify_key", lambda key: True)
 
     discovered = manager._discover_and_verify_key()
 
-    assert discovered.startswith("fgk-master-")
-    assert discovered != "do-not-copy"
+    assert discovered == manager._runtime_master_key
+    assert discovered != ""
     assert not integration.joinpath(".env").exists()
 
 
-def test_gateway_key_discovery_preserves_existing_key_files(monkeypatch, tmp_path):
+def test_gateway_key_discovery_does_not_read_existing_key_files(monkeypatch, tmp_path):
     project_root, integration = _gateway_project(tmp_path)
     manager = GatewayManager(project_root)
     manager.key_file.parent.mkdir(parents=True, exist_ok=True)
-    manager.key_file.write_text(json.dumps({"MASTER_KEY": "fgk-master-" + "d" * 32, "ENCRYPTION_KEY": "first"}))
+    manager.key_file.write_text(
+        json.dumps({"MASTER_KEY": "fgk-master-" + "d" * 32, "ENCRYPTION_KEY": "first"})
+    )
     other_file = integration / "apps" / "gateway" / "data" / ".gateway-keys.json"
     other_file.parent.mkdir(parents=True)
-    other_file.write_text(json.dumps({"MASTER_KEY": "fgk-master-" + "e" * 32, "ENCRYPTION_KEY": "second"}))
+    other_file.write_text(
+        json.dumps({"MASTER_KEY": "fgk-master-" + "e" * 32, "ENCRYPTION_KEY": "second"})
+    )
     original_key_file = manager.key_file.read_bytes()
     original_other_file = other_file.read_bytes()
-    monkeypatch.delenv("GHOST0_LLM_GATEWAY_API_KEY", raising=False)
+
+    class FakeProcess:
+        def poll(self):
+            return None
+
+    manager._process = FakeProcess()
     monkeypatch.setattr(manager, "_verify_key", lambda key: True)
 
-    assert manager._discover_and_verify_key() == "fgk-master-" + "d" * 32
+    assert manager._discover_and_verify_key() == manager._runtime_master_key
     assert manager.key_file.read_bytes() == original_key_file
     assert other_file.read_bytes() == original_other_file
 
@@ -275,9 +323,7 @@ def test_gateway_external_egress_is_denied_by_default(monkeypatch):
         ),
         external_data_policy=ExternalDataPolicyEngine(),
     )
-    prompt = Prompt(messages=[
-        Message(role=Role.USER, content="Scan 10.0.0.5")
-    ])
+    prompt = Prompt(messages=[Message(role=Role.USER, content="Scan 10.0.0.5")])
 
     with pytest.raises(
         ProviderInvalidRequestError,
@@ -287,7 +333,7 @@ def test_gateway_external_egress_is_denied_by_default(monkeypatch):
 
 def test_gateway_exact_commit_pin_is_current():
     assert GatewayManager.EXPECTED_COMMIT == (
-        "10a01ea39e35d278c29643d36faa71cb56d6b6f9"
+        "6dcf4b6c349050a0255e7225d428b12e0e2a6a69"
     )
 
 
@@ -295,9 +341,13 @@ def test_gateway_health_requires_exact_ready_contract(monkeypatch, tmp_path):
     manager = GatewayManager(tmp_path)
     monkeypatch.setattr(manager, "_get_json", lambda *_args, **_kwargs: {"ready": True})
     assert manager._health_ready()
-    monkeypatch.setattr(manager, "_get_json", lambda *_args, **_kwargs: {"status": "ok"})
+    monkeypatch.setattr(
+        manager, "_get_json", lambda *_args, **_kwargs: {"status": "ok"}
+    )
     assert not manager._health_ready()
-    monkeypatch.setattr(manager, "_get_json", lambda *_args, **_kwargs: {"ready": "true"})
+    monkeypatch.setattr(
+        manager, "_get_json", lambda *_args, **_kwargs: {"ready": "true"}
+    )
     assert not manager._health_ready()
 
 
@@ -306,21 +356,28 @@ def test_gateway_models_auth_requires_openai_list_contract(monkeypatch, tmp_path
 
     class FakeResponse:
         status = 200
+
         def __enter__(self):
             return self
+
         def __exit__(self, *_args):
             return False
+
         def read(self):
             return json.dumps({"object": "list", "data": []}).encode("utf-8")
 
-    monkeypatch.setattr("urllib.request.urlopen", lambda *_args, **_kwargs: FakeResponse())
+    monkeypatch.setattr(
+        "urllib.request.urlopen", lambda *_args, **_kwargs: FakeResponse()
+    )
     assert manager._verify_key("fgk-master-" + "a" * 32)
 
     class BadResponse(FakeResponse):
         def read(self):
             return b'{"ready":true}'
 
-    monkeypatch.setattr("urllib.request.urlopen", lambda *_args, **_kwargs: BadResponse())
+    monkeypatch.setattr(
+        "urllib.request.urlopen", lambda *_args, **_kwargs: BadResponse()
+    )
     assert not manager._verify_key("fgk-master-" + "a" * 32)
 
 
@@ -328,7 +385,9 @@ def test_gateway_dependency_state_is_reused(monkeypatch, tmp_path):
     project_root, integration = _gateway_project(tmp_path)
     manager = GatewayManager(project_root)
     (integration / "node_modules").mkdir(parents=True)
-    (integration / "node_modules" / ".package-lock.json").write_text("{}", encoding="utf-8")
+    (integration / "node_modules" / ".package-lock.json").write_text(
+        "{}", encoding="utf-8"
+    )
     (integration / "package-lock.json").write_text(
         json.dumps({"lockfileVersion": 3, "packages": {}}),
         encoding="utf-8",
@@ -345,8 +404,9 @@ def test_gateway_dependency_state_is_reused(monkeypatch, tmp_path):
 
     monkeypatch.setattr(
         "subprocess.run",
-        lambda args, **kwargs: calls.append((args, kwargs))
-        or SimpleNamespace(returncode=0),
+        lambda args, **kwargs: (
+            calls.append((args, kwargs)) or SimpleNamespace(returncode=0)
+        ),
     )
     manager._install_and_build("/usr/bin/npm", {})
 
@@ -357,9 +417,13 @@ def test_gateway_dependency_lockfile_change_forces_reinstall(monkeypatch, tmp_pa
     project_root, integration = _gateway_project(tmp_path)
     manager = GatewayManager(project_root)
     (integration / "node_modules").mkdir(parents=True)
-    (integration / "node_modules" / ".package-lock.json").write_text("{}", encoding="utf-8")
+    (integration / "node_modules" / ".package-lock.json").write_text(
+        "{}", encoding="utf-8"
+    )
     lock = integration / "package-lock.json"
-    lock.write_text(json.dumps({"lockfileVersion": 3, "packages": {}}), encoding="utf-8")
+    lock.write_text(
+        json.dumps({"lockfileVersion": 3, "packages": {}}), encoding="utf-8"
+    )
     calls = []
 
     def fake_run(args, **kwargs):
@@ -385,8 +449,10 @@ def test_gateway_stop_sigterm_success(monkeypatch, tmp_path):
 
     class FakeProcess:
         pid = 1234
+
         def poll(self):
             return None
+
         def wait(self, timeout=None):
             return 0
 
@@ -406,8 +472,10 @@ def test_gateway_stop_sigkill_fallback(monkeypatch, tmp_path):
 
     class FakeProcess:
         pid = 4321
+
         def poll(self):
             return None
+
         def wait(self, timeout=None):
             raise subprocess.TimeoutExpired("process", timeout)
 
@@ -428,15 +496,20 @@ def test_gateway_stop_processlookup_race_is_safe(monkeypatch, tmp_path):
 
     class FakeProcess:
         pid = 55
+
         def poll(self):
             return None
+
         def wait(self, timeout=None):
             raise subprocess.TimeoutExpired("process", timeout)
+
         def kill(self):
             raise ProcessLookupError
 
     manager._process = FakeProcess()
-    monkeypatch.setattr(os, "killpg", lambda _pid, _sig: (_ for _ in ()).throw(ProcessLookupError()))
+    monkeypatch.setattr(
+        os, "killpg", lambda _pid, _sig: (_ for _ in ()).throw(ProcessLookupError())
+    )
 
     manager.stop()
 
@@ -450,12 +523,13 @@ def test_gateway_startup_cleanup_premature_exit(monkeypatch, tmp_path):
     monkeypatch.setattr(manager, "_validate_node_versions", lambda *_: None)
     monkeypatch.setattr(manager, "_health_ready", lambda: False)
     monkeypatch.setattr(manager, "_install_and_build", lambda *_: None)
-    monkeypatch.setattr(manager, "_gateway_environment", lambda: {})
+    monkeypatch.setattr(manager, "_gateway_environment", dict)
     monkeypatch.setattr(manager, "_wait_ready", lambda: True)
 
     class FakeProcess:
         def poll(self):
             return 1
+
         def wait(self, timeout=None):
             return 1
 
@@ -478,13 +552,14 @@ def test_gateway_startup_cleanup_key_discovery_failure(monkeypatch, tmp_path):
     monkeypatch.setattr(manager, "_validate_node_versions", lambda *_: None)
     monkeypatch.setattr(manager, "_health_ready", lambda: False)
     monkeypatch.setattr(manager, "_install_and_build", lambda *_: None)
-    monkeypatch.setattr(manager, "_gateway_environment", lambda: {})
+    monkeypatch.setattr(manager, "_gateway_environment", dict)
     monkeypatch.setattr(manager, "_wait_ready", lambda: True)
     monkeypatch.setattr(manager, "_discover_and_verify_key", lambda: None)
 
     class FakeProcess:
         def poll(self):
             return None
+
         def wait(self, timeout=None):
             return 0
 
@@ -499,14 +574,16 @@ def test_gateway_startup_cleanup_key_discovery_failure(monkeypatch, tmp_path):
     assert stopped == [True]
 
 
-def test_gateway_startup_cleanup_environment_update_failure(monkeypatch, tmp_path):
+def test_gateway_managed_start_does_not_persist_master_key_to_dotenv(
+    monkeypatch, tmp_path
+):
     project_root, _ = _gateway_project(tmp_path)
     manager = GatewayManager(project_root)
     monkeypatch.setattr(manager, "_validate_version", lambda: None)
     monkeypatch.setattr(manager, "_validate_node_versions", lambda *_: None)
     monkeypatch.setattr(manager, "_health_ready", lambda: False)
     monkeypatch.setattr(manager, "_install_and_build", lambda *_: None)
-    monkeypatch.setattr(manager, "_gateway_environment", lambda: {})
+    monkeypatch.setattr(manager, "_gateway_environment", dict)
     monkeypatch.setattr(manager, "_wait_ready", lambda: True)
     monkeypatch.setattr(
         manager,
@@ -514,39 +591,36 @@ def test_gateway_startup_cleanup_environment_update_failure(monkeypatch, tmp_pat
         lambda: "fgk-master-" + "a" * 32,
     )
 
-    def fail_update(_key):
-        raise OSError("cannot replace environment file")
-
-    monkeypatch.setattr(manager, "_update_ghost_env", fail_update)
-
     class FakeProcess:
         def poll(self):
             return None
+
         def wait(self, timeout=None):
             return 0
 
     process = FakeProcess()
     monkeypatch.setattr("subprocess.Popen", lambda *args, **kwargs: process)
-    stopped = []
-    monkeypatch.setattr(manager, "stop", lambda: stopped.append(True))
+    env_path = tmp_path / ".env"
+    env_path.write_text("OTHER=value\n", encoding="utf-8")
+    key = "fgk-master-" + "a" * 32
+    monkeypatch.setattr(manager, "_discover_and_verify_key", lambda: key)
 
-    with pytest.raises(GatewayStartupError, match="Unexpected failure"):
-        manager.start()
+    discovered = manager.start()
 
-    assert stopped == [True]
+    assert discovered == key
+    assert env_path.read_text(encoding="utf-8") == "OTHER=value\n"
 
 
 def test_gateway_diagnostics_redact_secrets(tmp_path):
     manager = GatewayManager(tmp_path)
-    import io
-    manager._diagnostic_file = tempfile.TemporaryFile(mode="w+b")
-    manager._diagnostic_file.write(
-        (
-            "Authorization: Bearer secret-token "
-            "fgk-master-" + "a" * 32
-        ).encode("utf-8")
-    )
-    tail = manager._diagnostic_tail()
-    assert "secret-token" not in tail
-    assert "fgk-master-" not in tail
-    assert "[REDACTED" in tail
+    with tempfile.TemporaryFile(mode="w+b") as diagnostic_file:
+        manager._diagnostic_file = diagnostic_file
+        diagnostic_file.write(
+            ("Authorization: Bearer secret-token fgk-master-" + "a" * 32).encode(
+                "utf-8"
+            )
+        )
+        tail = manager._diagnostic_tail()
+        assert "secret-token" not in tail
+        assert "fgk-master-" not in tail
+        assert "[REDACTED" in tail

@@ -1,10 +1,9 @@
+from collections.abc import Iterator
 from copy import deepcopy
 from dataclasses import replace
-from collections.abc import Iterator
 from uuid import uuid4
 
-from pipeline import Pipeline
-
+from core.interfaces import ProviderResponseError, StreamEventType
 from core.models import (
     Conversation,
     EvidenceCollection,
@@ -12,19 +11,20 @@ from core.models import (
     Response,
     Role,
 )
+from core.models.evidence import EvidenceStatus
 from persistence.exceptions import PersistenceError
-from core.interfaces import ProviderResponseError, ProviderStreamEvent, StreamEventType
+from pipeline import Pipeline
+from security.classification import (
+    ClassificationEngine,
+    DataClassification,
+    combine_classifications,
+)
 from tools.contracts import (
     ExecutionContext,
     ToolExecutionResult,
     ToolRequest,
 )
 from tools.executor import ToolExecutor
-from security.classification import (
-    ClassificationEngine,
-    DataClassification,
-    combine_classifications,
-)
 
 
 class Session:
@@ -154,6 +154,8 @@ class Session:
         if self._store is not None and len(evidence):
             with self._store.transaction():
                 self._store.persist_evidence(self._session_id, evidence)
+            for item in evidence:
+                item.status = EvidenceStatus.PERSISTED
 
     @staticmethod
     def _classify_evidence(evidence: EvidenceCollection) -> None:

@@ -1,21 +1,23 @@
-from config import load_config
 from pathlib import Path
+
+from config import load_config
+from evidence.collector import WebEvidenceCollector
 from integrations.gateway_manager import GatewayManager
+from memory.chroma_vector_store import ChromaVectorStore
+from memory.embeddings import OllamaEmbeddingProvider
+from memory.service import MemoryService
+from memory.sqlite_repository import SQLiteMemoryRepository
+from persistence import build_sqlite_store
+from persistence.sqlite_store import SQLiteStore
 from pipeline import Pipeline
 from prompt.builder import PromptBuilderService
 from prompt.loader import PromptLoader
 from providers.anthropic import AnthropicProvider
 from providers.ollama import OllamaProvider
 from providers.openai import GatewayProvider, OpenAIProvider
-from evidence.collector import WebEvidenceCollector
 from retrieval.web import WebResearch
-from persistence import build_sqlite_store
-from persistence.sqlite_store import SQLiteStore
-from memory.sqlite_repository import SQLiteMemoryRepository
-from memory.embeddings import OllamaEmbeddingProvider
-from memory.chroma_vector_store import ChromaVectorStore
-from memory.service import MemoryService
 from security.external_data_policy import ExternalDataPolicyEngine
+from tools import ToolRegistry
 
 
 def build_persistence_store() -> SQLiteStore:
@@ -49,7 +51,9 @@ def build_memory_service(store: SQLiteStore) -> MemoryService:
     )
     repository = SQLiteMemoryRepository(store)
     if not config.memory.enabled:
-        return MemoryService(repository, default_limit=config.memory.retrieval.default_limit)
+        return MemoryService(
+            repository, default_limit=config.memory.retrieval.default_limit
+        )
 
     ollama_config = config.providers.ollama
     embedding = OllamaEmbeddingProvider(
@@ -72,8 +76,10 @@ def build_memory_service(store: SQLiteStore) -> MemoryService:
     )
 
 
-
-def build_pipeline(store: SQLiteStore | None = None) -> Pipeline:
+def build_pipeline(
+    store: SQLiteStore | None = None,
+    memory_service: MemoryService | None = None,
+) -> Pipeline:
     config = load_config()
     external_policy = getattr(config, "external_data_policy", None)
     policy = ExternalDataPolicyEngine(
@@ -109,8 +115,7 @@ def build_pipeline(store: SQLiteStore | None = None) -> Pipeline:
     elif active == "openai":
         if config.providers.openai is None:
             raise ValueError(
-                "Active provider 'openai' is missing 'providers.openai' "
-                "configuration."
+                "Active provider 'openai' is missing 'providers.openai' configuration."
             )
         provider = OpenAIProvider(
             config.providers.openai,
@@ -161,4 +166,14 @@ def build_pipeline(store: SQLiteStore | None = None) -> Pipeline:
         evidence_collector=evidence_collector,
         prompt_builder=prompt_builder,
         provider=provider,
+        memory_service=memory_service,
     )
+
+
+def build_tool_registry() -> ToolRegistry:
+    """Construct the deterministic bootstrap registry.
+
+    No production tools are registered automatically. Future registration must
+    remain explicit and must be validated by ToolRegistry.
+    """
+    return ToolRegistry()

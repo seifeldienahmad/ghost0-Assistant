@@ -1,15 +1,18 @@
 from __future__ import annotations
 
-import json
 import hashlib
+import json
 import os
 import re
+import secrets
 import shutil
 import signal
+import socket
 import subprocess
 import tempfile
 import time
 import urllib.request
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -20,13 +23,30 @@ class GatewayStartupError(RuntimeError):
     pass
 
 
+class GatewayState(StrEnum):
+    STOPPED = "stopped"
+    STARTING = "starting"
+    READY = "ready"
+    STOPPING = "stopping"
+    FAILED = "failed"
+
+
 class GatewayManager:
-    EXPECTED_COMMIT = "10a01ea39e35d278c29643d36faa71cb56d6b6f9"
+    EXPECTED_COMMIT = "6dcf4b6c349050a0255e7225d428b12e0e2a6a69"
     MINIMUM_NODE_VERSION = (22, 19, 0)
     MINIMUM_NPM_VERSION = (12, 2, 2)
     _PROCESS_ENV_ALLOWLIST = (
-        "PATH", "HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR",
-        "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "APPDATA",
+        "PATH",
+        "HOME",
+        "USERPROFILE",
+        "TMP",
+        "TEMP",
+        "TMPDIR",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "APPDATA",
         "LOCALAPPDATA",
     )
 
@@ -44,8 +64,32 @@ class GatewayManager:
         self.readiness_timeout = readiness_timeout
         self._process: subprocess.Popen[Any] | None = None
         self._diagnostic_file: Any | None = None
+        self._state = GatewayState.STOPPED
+        self._runtime_master_key = f"fgk-master-{secrets.token_hex(16)}"
+        self._runtime_encryption_key = secrets.token_hex(32)
+
+    @property
+    def state(self) -> GatewayState:
+        return self._state
 
     def start(self) -> str:
+        if not self._valid_master_key(self._runtime_master_key):
+            self._runtime_master_key = f"fgk-master-{secrets.token_hex(16)}"
+            self._runtime_encryption_key = secrets.token_hex(32)
+        if self._state is GatewayState.READY:
+            if self._process is not None and self._process.poll() is None:
+                key = self._discover_and_verify_key()
+                if key:
+                    return key
+            self._state = GatewayState.FAILED
+            self.stop()
+            raise GatewayStartupError(
+                "The previously started Gateway is no longer usable."
+            )
+        if self._state is GatewayState.STARTING:
+            raise GatewayStartupError("Gateway startup is already in progress.")
+
+        self._state = GatewayState.STARTING
         try:
             self._validate_version()
             node = shutil.which("node")
@@ -56,19 +100,20 @@ class GatewayManager:
                 )
             self._validate_node_versions(node, npm)
             if self.data_dir.is_symlink():
-                raise GatewayStartupError("Gateway data directory must not be a symlink.")
+                raise GatewayStartupError(
+                    "Gateway data directory must not be a symlink."
+                )
             self.data_dir.mkdir(parents=True, exist_ok=True)
             os.chmod(self.data_dir, 0o700)
 
             if self._health_ready():
-                key = self._discover_and_verify_key()
-                if key:
-                    self._update_ghost_env(key)
-                    os.environ["GHOST0_LLM_GATEWAY_API_KEY"] = key
-                    return key
                 raise GatewayStartupError(
-                    "An existing local gateway was reachable, but no valid gateway "
-                    "MASTER_KEY could be discovered or verified."
+                    "The configured Gateway port is already occupied by an "
+                    "unrelated or existing listener."
+                )
+            if not self._port_available():
+                raise GatewayStartupError(
+                    "The configured Gateway port is already occupied."
                 )
 
             env = self._gateway_environment()
@@ -108,23 +153,29 @@ class GatewayManager:
                     "Gateway started but did not persist a valid usable MASTER_KEY."
                     + diagnostics
                 )
-            self._update_ghost_env(key)
+            self._state = GatewayState.READY
             os.environ["GHOST0_LLM_GATEWAY_API_KEY"] = key
             return key
         except GatewayStartupError:
+            self._state = GatewayState.FAILED
             self.stop()
+            self._state = GatewayState.FAILED
             raise
         except Exception as error:
             diagnostics = self._diagnostic_tail() if self._process is not None else ""
             self.stop()
+            self._state = GatewayState.FAILED
             raise GatewayStartupError(
                 "Unexpected failure while starting the local gateway." + diagnostics
             ) from error
 
     def stop(self) -> None:
+        self._state = GatewayState.STOPPING
         process = self._process
         if process is None:
             self._close_diagnostics()
+            self._clear_runtime_credentials()
+            self._state = GatewayState.STOPPED
             return
         if process.poll() is None:
             try:
@@ -155,15 +206,33 @@ class GatewayManager:
                 pass
         self._process = None
         self._close_diagnostics()
+        self._clear_runtime_credentials()
+        self._state = GatewayState.STOPPED
 
     def close(self) -> None:
         self.stop()
 
+    def _clear_runtime_credentials(self) -> None:
+        if os.environ.get("GHOST0_LLM_GATEWAY_API_KEY") == self._runtime_master_key:
+            os.environ.pop("GHOST0_LLM_GATEWAY_API_KEY", None)
+        self._runtime_master_key = ""
+        self._runtime_encryption_key = ""
+
+    def _port_available(self) -> bool:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind(("127.0.0.1", self.port))
+            return True
+        except OSError:
+            return False
+        finally:
+            probe.close()
+
     def _validate_version(self) -> None:
         if not (self.integration / ".git").exists():
             raise GatewayStartupError(
-                "The gateway submodule is missing at integrations/"
-                "app-free-llm-gateway."
+                "The gateway submodule is missing at integrations/app-free-llm-gateway."
             )
         result = subprocess.run(
             ["git", "-C", str(self.integration), "rev-parse", "HEAD"],
@@ -196,14 +265,18 @@ class GatewayManager:
             r"v(\d+)\.(\d+)\.(\d+)(?:[-+].*)?",
             node_result.stdout.strip(),
         )
-        npm_match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:[-+].*)?", npm_result.stdout.strip())
+        npm_match = re.fullmatch(
+            r"(\d+)\.(\d+)\.(\d+)(?:[-+].*)?", npm_result.stdout.strip()
+        )
         if (
             node_result.returncode != 0
             or npm_result.returncode != 0
             or node_match is None
             or npm_match is None
-            or tuple(map(int, node_match.groups()[:3])) < GatewayManager.MINIMUM_NODE_VERSION
-            or tuple(map(int, npm_match.groups()[:3])) < GatewayManager.MINIMUM_NPM_VERSION
+            or tuple(map(int, node_match.groups()[:3]))
+            < GatewayManager.MINIMUM_NODE_VERSION
+            or tuple(map(int, npm_match.groups()[:3]))
+            < GatewayManager.MINIMUM_NPM_VERSION
         ):
             raise GatewayStartupError(
                 "The local gateway requires Node.js >=22.19.0 and npm >=12.2.2 "
@@ -236,14 +309,14 @@ class GatewayManager:
                 raise GatewayStartupError(
                     "Could not install the local gateway dependencies."
                 )
-            if not self._dependencies_valid(dependency_fingerprint, verify_marker=False):
+            if not self._dependencies_valid(
+                dependency_fingerprint, verify_marker=False
+            ):
                 raise GatewayStartupError(
                     "Gateway dependency installation completed without a complete dependency tree."
                 )
             self._write_state_marker("dependencies", dependency_fingerprint)
-        dist_entry = (
-            self.integration / "apps" / "gateway" / "dist" / "index.js"
-        )
+        dist_entry = self.integration / "apps" / "gateway" / "dist" / "index.js"
         build_fingerprint = self._build_fingerprint(dependency_fingerprint)
         build_valid = (
             dist_entry.is_file()
@@ -279,7 +352,9 @@ class GatewayManager:
             digest.update(relative.encode("utf-8"))
             digest.update(b"\0")
             if path.is_file():
-                digest.update(hashlib.sha256(path.read_bytes()).hexdigest().encode("ascii"))
+                digest.update(
+                    hashlib.sha256(path.read_bytes()).hexdigest().encode("ascii")
+                )
             else:
                 digest.update(b"<missing>")
             digest.update(b"\0")
@@ -365,7 +440,8 @@ class GatewayManager:
             existing = json.loads(marker.read_text(encoding="utf-8"))
             if isinstance(existing, dict):
                 state = {
-                    name: item for name, item in existing.items()
+                    name: item
+                    for name, item in existing.items()
                     if isinstance(name, str) and isinstance(item, str)
                 }
         except (json.JSONDecodeError, OSError):
@@ -409,25 +485,29 @@ class GatewayManager:
             for key in dotenv_values(example):
                 if key:
                     env.pop(key, None)
-        env.update({
-            "PORT": str(self.port),
-            "HOST": "127.0.0.1",
-            "NODE_ENV": "development",
-            "CORS_ORIGIN": f"http://127.0.0.1:{self.port}",
-            "EXPOSE_BOOTSTRAP": "0",
-            "ALLOW_MOCK": "0",
-            "ALLOW_DEV_FALLBACK": "0",
-            "DISABLE_SCHEDULER": "1",
-            "PROMETHEUS_ENABLED": "0",
-            "SEMANTIC_CACHE_ENABLED": "0",
-            "COMPRESSION_ENABLED": "0",
-            "COST_ROUTING_ENABLED": "0",
-            "REDIS_URL": "",
-            "DATABASE_URL": f"file:{self.data_dir / 'gateway.db'}",
-            "GHOST0_GATEWAY_DATA_DIR": str(self.data_dir),
-            "FALLBACK_TIERS": '[[\"none\"]]',
-            "LOG_LEVEL": "warn",
-        })
+        env.update(
+            {
+                "PORT": str(self.port),
+                "HOST": "127.0.0.1",
+                "MASTER_KEY": self._runtime_master_key,
+                "ENCRYPTION_KEY": self._runtime_encryption_key,
+                "NODE_ENV": "development",
+                "CORS_ORIGIN": f"http://127.0.0.1:{self.port}",
+                "EXPOSE_BOOTSTRAP": "0",
+                "ALLOW_MOCK": "0",
+                "ALLOW_DEV_FALLBACK": "0",
+                "DISABLE_SCHEDULER": "1",
+                "PROMETHEUS_ENABLED": "0",
+                "SEMANTIC_CACHE_ENABLED": "0",
+                "COMPRESSION_ENABLED": "0",
+                "COST_ROUTING_ENABLED": "0",
+                "REDIS_URL": "",
+                "DATABASE_URL": f"file:{self.data_dir / 'gateway.db'}",
+                "GHOST0_GATEWAY_DATA_DIR": str(self.data_dir),
+                "FALLBACK_TIERS": '[["none"]]',
+                "LOG_LEVEL": "warn",
+            }
+        )
         return env
 
     def _health_ready(self) -> bool:
@@ -452,43 +532,18 @@ class GatewayManager:
         return False
 
     def _discover_and_verify_key(self) -> str | None:
-        candidates = [
-            os.environ.get("GHOST0_LLM_GATEWAY_API_KEY"),
-            str(dotenv_values(self.project_root / ".env").get(
-                "GHOST0_LLM_GATEWAY_API_KEY"
-            ) or ""),
-            str(dotenv_values(
-                self.integration / ".env"
-            ).get("MASTER_KEY") or ""),
-        ]
-        key_files = [
-            self.key_file,
-            self.integration / "apps" / "gateway" / "data" / ".gateway-keys.json",
-            self.integration / "data" / ".gateway-keys.json",
-        ]
-        for key_file in key_files:
-            if not key_file.is_file():
-                continue
-            try:
-                if key_file.is_symlink():
-                    continue
-                data = json.loads(key_file.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    candidates.append(str(data.get("MASTER_KEY") or ""))
-            except (json.JSONDecodeError, OSError):
-                pass
-        for candidate in candidates:
-            if self._valid_master_key(candidate) and self._verify_key(candidate):
-                return candidate
+        if self._process is None or self._process.poll() is not None:
+            return None
+        key = self._runtime_master_key
+        if self._valid_master_key(key) and self._verify_key(key):
+            return key
         return None
 
     @staticmethod
     def _valid_master_key(key: str | None) -> bool:
         if not isinstance(key, str):
             return False
-        return (
-            re.fullmatch(r"fgk-master-[0-9a-fA-F]{32}", key) is not None
-        )
+        return re.fullmatch(r"fgk-master-[0-9a-fA-F]{32}", key) is not None
 
     def _verify_key(self, key: str) -> bool:
         request = urllib.request.Request(
@@ -511,7 +566,9 @@ class GatewayManager:
     def _update_ghost_env(self, key: str) -> None:
         env_path = self.project_root / ".env"
         if env_path.is_symlink():
-            raise GatewayStartupError("Refusing to update a symlinked Ghost0 .env file.")
+            raise GatewayStartupError(
+                "Refusing to update a symlinked Ghost0 .env file."
+            )
         original = env_path.read_text(encoding="utf-8") if env_path.exists() else ""
         lines = original.splitlines()
         updated = False
@@ -532,7 +589,9 @@ class GatewayManager:
         content = "\n".join(lines).rstrip() + "\n"
         import tempfile
 
-        fd, temp_name = tempfile.mkstemp(prefix=f".{env_path.name}.", suffix=".tmp", dir=env_path.parent)
+        fd, temp_name = tempfile.mkstemp(
+            prefix=f".{env_path.name}.", suffix=".tmp", dir=env_path.parent
+        )
         try:
             os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as temp:

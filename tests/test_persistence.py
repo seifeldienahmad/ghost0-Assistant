@@ -1,8 +1,9 @@
-import asyncio
 import sqlite3
+from datetime import UTC, datetime
 
 import pytest
 
+from config import load_config
 from core.interfaces import ProviderStreamEvent
 from core.models import (
     Evidence,
@@ -13,7 +14,6 @@ from core.models import (
 from core.models.message import Message
 from persistence import PersistenceError
 from persistence.sqlite_store import SQLiteStore
-from config import load_config
 from runner.session import Session
 from tools import (
     ExecutionAuditLog,
@@ -21,7 +21,6 @@ from tools import (
     ExecutionStatus,
     PermissionDecision,
 )
-from datetime import UTC, datetime
 
 
 def test_database_initializes_migrations_foreign_keys_and_reopens(tmp_path):
@@ -31,7 +30,7 @@ def test_database_initializes_migrations_foreign_keys_and_reopens(tmp_path):
     version = store._connection.execute(
         "SELECT MAX(version) FROM schema_migrations"
     ).fetchone()[0]
-    assert version == 7
+    assert version == 8
     assert store._connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
     store.close()
 
@@ -50,20 +49,22 @@ def test_default_config_validates_sqlite_database_section():
 def test_existing_database_is_migrated_without_losing_existing_rows(tmp_path):
     path = tmp_path / "existing.db"
     connection = sqlite3.connect(path)
-    connection.execute(
-        "CREATE TABLE legacy_data(id INTEGER PRIMARY KEY, value TEXT)"
-    )
+    connection.execute("CREATE TABLE legacy_data(id INTEGER PRIMARY KEY, value TEXT)")
     connection.execute("INSERT INTO legacy_data(value) VALUES ('preserved')")
     connection.commit()
     connection.close()
 
     store = SQLiteStore(path)
-    assert store._connection.execute(
-        "SELECT value FROM legacy_data"
-    ).fetchone()[0] == "preserved"
-    assert store._connection.execute(
-        "SELECT COUNT(*) FROM schema_migrations"
-    ).fetchone()[0] == 7
+    assert (
+        store._connection.execute("SELECT value FROM legacy_data").fetchone()[0]
+        == "preserved"
+    )
+    assert (
+        store._connection.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[
+            0
+        ]
+        == 8
+    )
     store.close()
 
 
@@ -83,13 +84,12 @@ def test_transaction_rolls_back_failed_turn(tmp_path):
     store = SQLiteStore(tmp_path / "ghost0.db")
     store.create_session("session-1")
 
-    with pytest.raises(PersistenceError):
-        with store.transaction():
-            store.persist_turn(
-                "missing-session",
-                Message(role=Role.USER, content="user"),
-                Message(role=Role.ASSISTANT, content="assistant"),
-            )
+    with pytest.raises(PersistenceError), store.transaction():
+        store.persist_turn(
+            "missing-session",
+            Message(role=Role.USER, content="user"),
+            Message(role=Role.ASSISTANT, content="assistant"),
+        )
 
     assert store.restore_conversation("session-1").messages == []
     store.close()

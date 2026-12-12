@@ -310,12 +310,20 @@ def load_config(path: str | Path = "config/config.yaml") -> Config:
             )
             or "http://127.0.0.1:7373/v1"
         )
-        if not base_url.startswith("http://127.0.0.1") and not base_url.startswith(
-            "http://localhost"
+        parsed_gateway_url = urlsplit(base_url)
+        gateway_hostname = (parsed_gateway_url.hostname or "").lower()
+        if (
+            parsed_gateway_url.scheme != "http"
+            or gateway_hostname not in {"127.0.0.1", "localhost", "::1"}
+            or parsed_gateway_url.username
+            or parsed_gateway_url.password
+            or parsed_gateway_url.query
+            or parsed_gateway_url.fragment
+            or parsed_gateway_url.path not in {"", "/v1"}
         ):
             raise ValueError(
                 "Configuration value 'providers.gateway.base_url' must use "
-                "loopback HTTP."
+                "exact loopback HTTP with an optional /v1 path."
             )
         port_value = gateway.get("port", 7373)
         if (
@@ -326,6 +334,17 @@ def load_config(path: str | Path = "config/config.yaml") -> Config:
             raise ValueError(
                 "Configuration value 'providers.gateway.port' must be "
                 "between 1 and 65535."
+            )
+        try:
+            base_url_port = parsed_gateway_url.port
+        except ValueError as error:
+            raise ValueError(
+                "Configuration value 'providers.gateway.base_url' has an invalid port."
+            ) from error
+        if base_url_port is not None and base_url_port != port_value:
+            raise ValueError(
+                "Configuration value 'providers.gateway.base_url' port must "
+                "match 'providers.gateway.port'."
             )
         tiers_value = gateway.get("fallback_tiers", [])
         if not isinstance(tiers_value, list):

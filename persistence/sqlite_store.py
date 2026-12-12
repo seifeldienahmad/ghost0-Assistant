@@ -9,12 +9,6 @@ from typing import Any
 from uuid import uuid4
 
 from core.models import Conversation, EvidenceCollection, Message, Role
-from tools.contracts import (
-    ExecutionRecord,
-    ExecutionStatus,
-    PermissionDecision,
-)
-
 from persistence.exceptions import PersistenceError
 from persistence.migration_runner import migrate
 from persistence.serializers import (
@@ -23,10 +17,14 @@ from persistence.serializers import (
     json_from_text,
     json_to_text,
 )
-from security.secret_detection import contains_sensitive_material
-from security.classification import DataClassification, deserialize_classification
-from security.execution_trust import _authorization_after_consumption
 from security.egress_consent import validate_operator_approval
+from security.execution_trust import _authorization_after_consumption
+from security.secret_detection import contains_sensitive_material
+from tools.contracts import (
+    ExecutionRecord,
+    ExecutionStatus,
+    PermissionDecision,
+)
 
 
 class SQLiteStore:
@@ -66,7 +64,7 @@ class SQLiteStore:
             pass
 
     @contextmanager
-    def transaction(self) -> Iterator["SQLiteStore"]:
+    def transaction(self) -> Iterator[SQLiteStore]:
         try:
             self._connection.execute("BEGIN")
             yield self
@@ -95,16 +93,27 @@ class SQLiteStore:
         """Persist exact-payload Level 2 authorization without storing content."""
         now = datetime.now(UTC)
         if (
-            not all(isinstance(value, str) and value.strip() for value in
-                    (consent_id, session_id, provider_id, destination, operation))
+            not all(
+                isinstance(value, str) and value.strip()
+                for value in (
+                    consent_id,
+                    session_id,
+                    provider_id,
+                    destination,
+                    operation,
+                )
+            )
             or len(payload_digest) != 64
             or any(char not in "0123456789abcdef" for char in payload_digest.lower())
             or expires_at <= now
         ):
             raise PersistenceError("Scoped egress consent is invalid or expired.")
         if not validate_operator_approval(
-            operator_approval, session_id=session_id, provider_id=provider_id,
-            destination=destination, operation=operation,
+            operator_approval,
+            session_id=session_id,
+            provider_id=provider_id,
+            destination=destination,
+            operation=operation,
             payload_digest=payload_digest,
         ):
             raise PersistenceError("A trusted operator approval is required.")
@@ -164,9 +173,12 @@ class SQLiteStore:
                         (uuid4().hex, consent_id, datetime_to_text(now)),
                     )
                     return _authorization_after_consumption(
-                        consent_id=consent_id, session_id=session_id,
-                        provider_id=provider_id, destination=destination,
-                        operation=operation, payload_digest=payload_digest,
+                        consent_id=consent_id,
+                        session_id=session_id,
+                        provider_id=provider_id,
+                        destination=destination,
+                        operation=operation,
+                        payload_digest=payload_digest,
                     )
                 return None
         except sqlite3.Error:
@@ -175,16 +187,28 @@ class SQLiteStore:
             ) from None
 
     def consume_matching_egress_consent(
-        self, *, session_id: str, provider_id: str, destination: str,
-        operation: str, payload_digest: str, now: datetime | None = None,
+        self,
+        *,
+        session_id: str,
+        provider_id: str,
+        destination: str,
+        operation: str,
+        payload_digest: str,
+        now: datetime | None = None,
     ) -> object | None:
         now = now or datetime.now(UTC)
         try:
             with self._connection:
                 row = self._connection.execute(
                     "SELECT consent_id FROM egress_consents WHERE session_id=? AND provider_id=? AND destination=? AND operation=? AND payload_digest=? AND classification='level_2' AND status='active' AND expires_at>? ORDER BY created_at LIMIT 1",
-                    (session_id, provider_id, destination, operation,
-                     payload_digest, datetime_to_text(now)),
+                    (
+                        session_id,
+                        provider_id,
+                        destination,
+                        operation,
+                        payload_digest,
+                        datetime_to_text(now),
+                    ),
                 ).fetchone()
                 if row is None:
                     self._connection.execute(
@@ -204,12 +228,17 @@ class SQLiteStore:
                     (uuid4().hex, consent_id, datetime_to_text(now)),
                 )
                 return _authorization_after_consumption(
-                    consent_id=consent_id, session_id=session_id,
-                    provider_id=provider_id, destination=destination,
-                    operation=operation, payload_digest=payload_digest,
+                    consent_id=consent_id,
+                    session_id=session_id,
+                    provider_id=provider_id,
+                    destination=destination,
+                    operation=operation,
+                    payload_digest=payload_digest,
                 )
         except sqlite3.Error:
-            raise PersistenceError("Could not atomically consume matching egress consent.") from None
+            raise PersistenceError(
+                "Could not atomically consume matching egress consent."
+            ) from None
 
     def create_pending_approval(
         self,
@@ -272,7 +301,7 @@ class SQLiteStore:
                         datetime_to_text(expires_at),
                     ),
                 )
-        except sqlite3.Error as error:
+        except sqlite3.Error:
             raise PersistenceError("Could not persist pending approval.") from None
 
     def consume_pending_approval(
@@ -509,8 +538,8 @@ class SQLiteStore:
                     INSERT OR IGNORE INTO evidence_records(
                         evidence_id, session_id, source, title, content,
                         collected_at, evidence_type, metadata_json,
-                        provenance_json, classification
-                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        provenance_json, classification, status
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         evidence.evidence_id,
@@ -523,6 +552,7 @@ class SQLiteStore:
                         json_to_text(evidence.metadata),
                         json_to_text(evidence.provenance),
                         evidence.classification.value,
+                        evidence.status.value,
                     ),
                 )
             except sqlite3.Error as error:
