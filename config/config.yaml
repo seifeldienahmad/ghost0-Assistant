@@ -8,25 +8,6 @@ providers:
       chat: qwen2.5:7b
       summarizer: qwen2.5:3b
 
-  anthropic:
-    model: claude-3-5-sonnet-latest
-    api_key_env: ANTHROPIC_API_KEY
-    timeout: 60
-    max_tokens: 1024
-
-  openai:
-    model: gpt-4o-mini
-    api_key_env: OPENAI_API_KEY
-    timeout: 60
-
-  gateway:
-    base_url: http://127.0.0.1:7373/v1
-    model: auto
-    api_key_env: GHOST0_LLM_GATEWAY_API_KEY
-    timeout: 120
-    port: 7373
-    external_data_allowed: false
-    fallback_tiers: []
 
 external_data_policy:
   allow_external_target_data: false

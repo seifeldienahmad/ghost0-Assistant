@@ -19,7 +19,9 @@ def test_default_config_loads_outside_repository(monkeypatch, tmp_path):
     assert config.providers.ollama.host == "http://localhost:11434"
     assert config.providers.ollama.models.chat == "qwen2.5:7b"
     assert config.providers.active == "ollama"
-    assert config.providers.anthropic is not None
+    assert config.providers.anthropic is None
+    assert config.providers.openai is None
+    assert config.providers.gateway is None
     assert config.memory.enabled is False
     assert config.memory.backend == "chromadb"
     assert config.memory.embeddings.provider == "ollama"
@@ -127,51 +129,42 @@ def test_missing_config_file_has_resolved_path(tmp_path):
         load_config(tmp_path / "missing.yaml")
 
 
-@pytest.mark.parametrize("active", ["ollama", "anthropic", "openai"])
-def test_active_provider_is_loaded(tmp_path, active):
+def test_ollama_is_loaded_as_active_provider(tmp_path):
     path = _write_config(
         tmp_path / "config.yaml",
         "providers:\n"
-        f"  active: {active}\n"
+        "  active: ollama\n"
         "  ollama:\n"
         "    host: http://localhost:11434\n"
         "    timeout: 30\n"
-        "    models:\n"
-        "      chat: local-model\n"
-        "      summarizer: summary-model\n"
-        "  anthropic:\n"
-        "    model: claude-test\n"
-        "    api_key_env: ANTHROPIC_TEST_KEY\n"
-        "    timeout: 20\n"
-        "  openai:\n"
-        "    model: gpt-test\n"
-        "    api_key_env: OPENAI_TEST_KEY\n"
-        "    timeout: 15\n",
-    )
-
-    config = load_config(path)
-
-    assert config.providers.active == active
-    assert config.providers.anthropic.model == "claude-test"
-    assert config.providers.openai.model == "gpt-test"
-    assert config.providers.ollama.timeout == 30
-
-
-def test_missing_active_provider_section_is_rejected(tmp_path):
-    path = _write_config(
-        tmp_path / "config.yaml",
-        "providers:\n"
-        "  active: anthropic\n"
-        "  ollama:\n"
-        "    host: http://localhost:11434\n"
         "    models:\n"
         "      chat: local-model\n"
         "      summarizer: summary-model\n",
     )
 
     config = load_config(path)
-    assert config.providers.active == "anthropic"
+
+    assert config.providers.active == "ollama"
     assert config.providers.anthropic is None
+    assert config.providers.openai is None
+    assert config.providers.gateway is None
+    assert config.providers.ollama.timeout == 30
+
+
+@pytest.mark.parametrize("active", ["anthropic", "openai", "gateway"])
+def test_non_ollama_active_provider_is_rejected(tmp_path, active):
+    path = _write_config(
+        tmp_path / "config.yaml",
+        "providers:\n"
+        f"  active: {active}\n"
+        "  ollama:\n"
+        "    host: http://localhost:11434\n"
+        "    models:\n"
+        "      chat: local-model\n"
+        "      summarizer: summary-model\n",
+    )
+    with pytest.raises(ValueError, match="only as 'ollama'"):
+        load_config(path)
 
 
 def test_invalid_active_provider_is_rejected(tmp_path):
@@ -190,7 +183,7 @@ def test_invalid_active_provider_is_rejected(tmp_path):
         load_config(path)
 
 
-def test_gateway_config_loads_loopback_settings(tmp_path):
+def test_gateway_active_config_is_rejected_in_ollama_only_release(tmp_path):
     path = _write_config(
         tmp_path / "config.yaml",
         "providers:\n"
@@ -212,14 +205,8 @@ def test_gateway_config_loads_loopback_settings(tmp_path):
         "  allow_external_target_data: false\n",
     )
 
-    config = load_config(path)
-
-    assert config.providers.active == "gateway"
-    assert config.providers.gateway.base_url == "http://127.0.0.1:7373/v1"
-    assert config.providers.gateway.model == "auto"
-    assert config.providers.gateway.timeout == 45
-    assert config.providers.gateway.fallback_tiers == ()
-    assert config.external_data_policy.allow_external_target_data is False
+    with pytest.raises(ValueError, match="only as 'ollama'"):
+        load_config(path)
 
 
 def test_gateway_rejects_non_loopback_endpoint(tmp_path):
@@ -237,7 +224,7 @@ def test_gateway_rejects_non_loopback_endpoint(tmp_path):
         "    model: auto\n",
     )
 
-    with pytest.raises(ValueError, match="loopback HTTP"):
+    with pytest.raises(ValueError, match="only as 'ollama'"):
         load_config(path)
 
 
@@ -277,7 +264,7 @@ def test_root_dotenv_is_loaded_without_overriding_external_environment(
     monkeypatch,
     tmp_path,
 ):
-    import config.loader as loader
+    from config import loader
 
     monkeypatch.setattr(loader, "_PROJECT_ROOT", tmp_path)
     tmp_path.joinpath(".env").write_text(

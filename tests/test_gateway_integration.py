@@ -321,7 +321,7 @@ def test_gateway_exact_commit_pin_is_current():
 
 
 def test_gateway_validate_version_rejects_tracked_modifications(monkeypatch, tmp_path):
-    project_root, integration = _gateway_project(tmp_path)
+    project_root, _integration = _gateway_project(tmp_path)
     manager = GatewayManager(project_root)
 
     def fake_run(args, **kwargs):
@@ -346,7 +346,7 @@ def test_gateway_validate_version_rejects_tracked_modifications(monkeypatch, tmp
 
 
 def test_gateway_validate_version_rejects_untracked_source(monkeypatch, tmp_path):
-    project_root, integration = _gateway_project(tmp_path)
+    project_root, _integration = _gateway_project(tmp_path)
     manager = GatewayManager(project_root)
 
     def fake_run(args, **kwargs):
@@ -435,6 +435,7 @@ def test_gateway_dependency_state_is_reused(monkeypatch, tmp_path):
     manager.data_dir.mkdir(parents=True)
     manager._write_state_marker("dependencies", dependency_hash)
     manager._write_state_marker("build", build_hash)
+    manager._write_build_manifest(build_hash)
     calls = []
 
     monkeypatch.setattr(
@@ -446,6 +447,98 @@ def test_gateway_dependency_state_is_reused(monkeypatch, tmp_path):
     manager._install_and_build("/usr/bin/npm", {})
 
     assert calls == []
+
+
+def test_gateway_build_output_clean_manifest_passes(tmp_path):
+    project_root, integration = _gateway_project(tmp_path)
+    manager = GatewayManager(project_root)
+    dist = integration / "apps" / "gateway" / "dist"
+    dist.mkdir(parents=True)
+    (dist / "index.js").write_text("export {};\\n", encoding="utf-8")
+    (dist / "app.js").write_text("export {};\\n", encoding="utf-8")
+    fingerprint = manager._build_fingerprint(manager._dependency_fingerprint())
+    manager.data_dir.mkdir(parents=True)
+    manager._write_build_manifest(fingerprint)
+
+    assert manager._validate_build_output(manager._dependency_fingerprint())
+
+
+@pytest.mark.parametrize("filename", ["index.js", "app.js"])
+def test_gateway_build_output_detects_modified_sibling_or_entry(tmp_path, filename):
+    project_root, integration = _gateway_project(tmp_path)
+    manager = GatewayManager(project_root)
+    dist = integration / "apps" / "gateway" / "dist"
+    dist.mkdir(parents=True)
+    (dist / "index.js").write_text("export {};\\n", encoding="utf-8")
+    (dist / "app.js").write_text("export {};\\n", encoding="utf-8")
+    fingerprint = manager._build_fingerprint(manager._dependency_fingerprint())
+    manager.data_dir.mkdir(parents=True)
+    manager._write_build_manifest(fingerprint)
+    (dist / filename).write_text("tampered\\n", encoding="utf-8")
+
+    assert not manager._validate_build_output(manager._dependency_fingerprint())
+
+
+def test_gateway_build_output_detects_extra_executable(tmp_path):
+    project_root, integration = _gateway_project(tmp_path)
+    manager = GatewayManager(project_root)
+    dist = integration / "apps" / "gateway" / "dist"
+    dist.mkdir(parents=True)
+    (dist / "index.js").write_text("export {};\\n", encoding="utf-8")
+    fingerprint = manager._build_fingerprint(manager._dependency_fingerprint())
+    manager.data_dir.mkdir(parents=True)
+    manager._write_build_manifest(fingerprint)
+    (dist / "unexpected.js").write_text("unexpected\\n", encoding="utf-8")
+
+    assert not manager._validate_build_output(manager._dependency_fingerprint())
+
+
+def test_gateway_build_output_detects_removed_required_file(tmp_path):
+    project_root, integration = _gateway_project(tmp_path)
+    manager = GatewayManager(project_root)
+    dist = integration / "apps" / "gateway" / "dist"
+    dist.mkdir(parents=True)
+    index = dist / "index.js"
+    index.write_text("export {};\\n", encoding="utf-8")
+    (dist / "app.js").write_text("export {};\\n", encoding="utf-8")
+    fingerprint = manager._build_fingerprint(manager._dependency_fingerprint())
+    manager.data_dir.mkdir(parents=True)
+    manager._write_build_manifest(fingerprint)
+    (dist / "app.js").unlink()
+
+    assert not manager._validate_build_output(manager._dependency_fingerprint())
+
+
+def test_gateway_build_output_legitimate_rebuild_restores_manifest(tmp_path):
+    project_root, integration = _gateway_project(tmp_path)
+    manager = GatewayManager(project_root)
+    dist = integration / "apps" / "gateway" / "dist"
+    dist.mkdir(parents=True)
+    (dist / "index.js").write_text("old\\n", encoding="utf-8")
+    old_fingerprint = manager._build_fingerprint(manager._dependency_fingerprint())
+    manager.data_dir.mkdir(parents=True)
+    manager._write_build_manifest(old_fingerprint)
+    (dist / "index.js").write_text("rebuilt\\n", encoding="utf-8")
+    (dist / "app.js").write_text("rebuilt app\\n", encoding="utf-8")
+    assert not manager._validate_build_output(manager._dependency_fingerprint())
+
+    rebuilt_fingerprint = manager._build_fingerprint(manager._dependency_fingerprint())
+    manager._write_build_manifest(rebuilt_fingerprint)
+    assert manager._validate_build_output(manager._dependency_fingerprint())
+
+
+def test_gateway_ignored_build_artifact_without_manifest_is_rejected(
+    monkeypatch, tmp_path
+):
+    project_root, integration = _gateway_project(tmp_path)
+    manager = GatewayManager(project_root)
+    dist = integration / "apps" / "gateway" / "dist"
+    dist.mkdir(parents=True)
+    (dist / "app.js").write_text("ignored stale artifact\\n", encoding="utf-8")
+    monkeypatch.setattr(manager, "_validate_build_output", lambda *_args: False)
+
+    with pytest.raises(GatewayStartupError, match="without an integrity manifest"):
+        manager._install_and_build("/usr/bin/npm", {})
 
 
 def test_gateway_dependency_lockfile_change_forces_reinstall(monkeypatch, tmp_path):

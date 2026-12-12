@@ -11,10 +11,8 @@ exploitation or shell-execution features.
 
 ## Current capabilities
 
-- Provider-neutral text generation and streaming.
+- Ollama text generation and streaming.
 - Ollama integration for local model inference.
-- Anthropic and OpenAI provider integrations.
-- Optional integration with an OpenAI-compatible local LLM Gateway.
 - SQLite-backed conversation sessions and evidence records.
 - Episodic, semantic, and procedural memory models with explicit review and
   approval workflows.
@@ -24,9 +22,9 @@ exploitation or shell-execution features.
 - Conservative data classification, secret detection, and fail-closed
   execution-trust controls.
 
-Provider support may depend on credentials and network configuration. Tests
-and provider implementations use mocked or local services unless the operator
-chooses to make external connections.
+The immediate supported runtime provider is Ollama only. Anthropic, OpenAI,
+and Gateway provider implementations remain in the repository as deferred
+future integrations and are not selectable by the active runtime.
 
 ## Architecture
 
@@ -50,7 +48,7 @@ Major areas include:
 - `persistence/`: local relational storage and migrations.
 - `pipeline/`: conversation, evidence, prompt, and provider orchestration.
 - `prompt/`: prompt loading and construction.
-- `providers/`: Ollama, Anthropic, OpenAI, and Gateway adapters.
+- `providers/`: Ollama runtime adapter; other provider adapters are deferred.
 - `runner/`: Session and CLI behavior.
 - `security/`: classification, secret detection, and egress controls.
 - `tools/`: contracts, permissions, execution, and audit.
@@ -122,18 +120,9 @@ providers:
       summarizer: qwen2.5:3b
 ```
 
-Supported provider modes are `ollama`, `anthropic`, `openai`, and `gateway`.
-Only the active provider is initialized. Provider configuration values such as
-models and timeouts are maintained in the YAML file.
-
-Provider credentials are read from environment variables. The configured
-provider-specific variable names are:
-
-| Variable | Purpose |
-| --- | --- |
-| `ANTHROPIC_API_KEY` | Anthropic provider credential |
-| `OPENAI_API_KEY` | OpenAI provider credential |
-| `GHOST0_LLM_GATEWAY_API_KEY` | Ghost0-to-Gateway authentication |
+Supported provider mode: `ollama`. Other provider modes are rejected by
+configuration validation. Ollama credentials and a Gateway installation are not
+required. No remote fallback is performed.
 
 Copy and protect a local environment file if needed:
 
@@ -171,23 +160,14 @@ configured.
 
 ## LLM Gateway integration
 
-Ghost0 also includes an experimental integration with an optional
-OpenAI-compatible local LLM Gateway. Gateway support requires the pinned
-submodule under [`integrations/app-free-llm-gateway/`](integrations/app-free-llm-gateway/)
-and Node.js/npm versions compatible with that submodule.
+The Gateway is deferred and not selectable in the current Ollama-only runtime.
+It remains preserved as a submodule and source implementation for a future
+integration phase. Ghost0 does not start, build, authenticate, or persist
+credentials for Gateway during Ollama operation.
 
-The Gateway integration is currently limited:
-
-- The managed Gateway startup and authentication checkpoint is not complete.
-- Gateway inference is treated as unknown-location execution and is not
-  available until upstream execution provenance can be established.
-- A standalone Gateway deployment may use remote providers and does not itself
-  guarantee local inference.
-- Operators must review provider selection, credentials, and upstream data
-  handling before using the standalone Gateway.
-
-Gateway support is therefore experimental and should not be used as a
-guarantee of local processing.
+Gateway inference is also not authorized for unknown upstream provenance.
+No provider-attestation protocol is implemented, and no local/remote trust
+status is inferred from the loopback endpoint alone.
 
 ## Memory
 

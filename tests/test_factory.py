@@ -64,70 +64,6 @@ def test_factory_wires_pipeline_dependencies_and_provider_cleanup(monkeypatch):
     provider.close.assert_called_once_with()
 
 
-def test_factory_selects_anthropic_or_openai_from_configuration(monkeypatch):
-    for active, config_name, adapter_name in (
-        ("anthropic", "anthropic", "AnthropicProvider"),
-        ("openai", "openai", "OpenAIProvider"),
-    ):
-        provider_config = object()
-        provider = Mock()
-        config = SimpleNamespace(
-            providers=SimpleNamespace(
-                active=active,
-                ollama=object(),
-                anthropic=provider_config if active == "anthropic" else None,
-                openai=provider_config if active == "openai" else None,
-            ),
-        )
-        monkeypatch.setattr(factory, "load_config", Mock(return_value=config))
-        adapter = Mock(return_value=provider)
-        monkeypatch.setattr(factory, adapter_name, adapter)
-
-        pipeline = factory.build_pipeline()
-
-        assert adapter.call_args.args == (provider_config,)
-        assert "external_data_policy" in adapter.call_args.kwargs
-        assert pipeline._provider is provider
-
-
-def test_factory_selects_gateway_and_starts_manager(monkeypatch):
-    gateway_config = SimpleNamespace(
-        port=7373,
-        model="auto",
-        api_key_env="GHOST0_GATEWAY_TEST_KEY",
-        base_url="http://127.0.0.1:7373/v1",
-        timeout=120,
-        external_data_allowed=False,
-        parameters={},
-    )
-    config = SimpleNamespace(
-        providers=SimpleNamespace(
-            active="gateway",
-            ollama=object(),
-            anthropic=None,
-            openai=None,
-            gateway=gateway_config,
-        ),
-        external_data_policy=SimpleNamespace(allow_external_target_data=False),
-    )
-    manager = Mock()
-    manager.start.return_value = "fgk-master-" + ("d" * 32)
-    manager_factory = Mock(return_value=manager)
-    gateway_provider = Mock()
-    gateway_provider_factory = Mock(return_value=gateway_provider)
-
-    monkeypatch.setattr(factory, "load_config", Mock(return_value=config))
-    monkeypatch.setattr(factory, "GatewayManager", manager_factory)
-    monkeypatch.setattr(factory, "GatewayProvider", gateway_provider_factory)
-
-    pipeline = factory.build_pipeline()
-
-    manager.start.assert_called_once_with()
-    gateway_provider_factory.assert_called_once()
-    assert gateway_provider_factory.call_args.args[0] is gateway_config
-    assert pipeline._provider is gateway_provider
-
-
 def test_ollama_factory_never_constructs_gateway(monkeypatch):
     ollama_config = object()
     gateway_config = object()
@@ -146,9 +82,7 @@ def test_ollama_factory_never_constructs_gateway(monkeypatch):
         ),
     )
     provider = Mock()
-    manager_factory = Mock(side_effect=AssertionError("Gateway must not start"))
     monkeypatch.setattr(factory, "load_config", Mock(return_value=config))
-    monkeypatch.setattr(factory, "GatewayManager", manager_factory)
     monkeypatch.setattr(factory, "OllamaProvider", Mock(return_value=provider))
     monkeypatch.setattr(factory, "PromptLoader", Mock())
     monkeypatch.setattr(
@@ -166,49 +100,19 @@ def test_ollama_factory_never_constructs_gateway(monkeypatch):
     pipeline = factory.build_pipeline()
 
     assert pipeline._provider is provider
-    manager_factory.assert_not_called()
+    assert "GatewayManager" not in factory.__dict__
 
 
-def test_gateway_bootstrap_failure_closes_manager(monkeypatch):
-    gateway_config = SimpleNamespace(
-        port=7373,
-        model="auto",
-        api_key_env="GHOST0_GATEWAY_TEST_KEY",
-        base_url="http://127.0.0.1:7373/v1",
-        timeout=120,
-        external_data_allowed=False,
-        parameters={},
-    )
+def test_factory_rejects_non_ollama_provider(monkeypatch):
     config = SimpleNamespace(
         providers=SimpleNamespace(
             active="gateway",
             ollama=object(),
             anthropic=None,
             openai=None,
-            gateway=gateway_config,
-        ),
-        external_data_policy=SimpleNamespace(
-            allow_external_target_data=False,
-            explicit_operator_consent=False,
-            allow_level_3_remote=False,
+            gateway=object(),
         ),
     )
-    manager = Mock()
     monkeypatch.setattr(factory, "load_config", Mock(return_value=config))
-    monkeypatch.setattr(factory, "GatewayManager", Mock(return_value=manager))
-    monkeypatch.setattr(
-        factory,
-        "GatewayProvider",
-        Mock(return_value=Mock()),
-    )
-    monkeypatch.setattr(
-        factory,
-        "PromptLoader",
-        Mock(side_effect=RuntimeError("prompt initialization failed")),
-    )
-
-    with pytest.raises(RuntimeError, match="prompt initialization failed"):
+    with pytest.raises(ValueError, match="Unsupported active provider"):
         factory.build_pipeline()
-
-    manager.start.assert_called_once_with()
-    manager.close.assert_called_once_with()

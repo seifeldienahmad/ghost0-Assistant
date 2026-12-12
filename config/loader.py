@@ -14,15 +14,15 @@ from .models import (
     DatabaseConfig,
     ExternalDataPolicy,
     GatewayConfig,
+    MemoryChromaConfig,
+    MemoryConfig,
+    MemoryEmbeddingConfig,
+    MemoryRetrievalConfig,
     OllamaConfig,
     OllamaModelsConfig,
     OpenAIConfig,
     ProvidersConfig,
     SQLiteDatabaseConfig,
-    MemoryChromaConfig,
-    MemoryConfig,
-    MemoryEmbeddingConfig,
-    MemoryRetrievalConfig,
 )
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -75,7 +75,7 @@ def _optional_string(
 def _timeout(mapping: Mapping[str, Any], section: str, default: float) -> float:
     value = mapping.get("timeout", default)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(
+        raise ValueError(  # noqa: TRY004
             f"Configuration value '{section}.timeout' must be a positive number."
         )
     timeout = float(value)
@@ -171,10 +171,10 @@ def load_config(path: str | Path = "config/config.yaml") -> Config:
     root = _mapping(data, "root")
     providers = _mapping(_get(root, "providers", "root"), "providers")
     active = str(providers.get("active", "ollama")).strip().lower()
-    if active not in {"ollama", "anthropic", "openai", "gateway"}:
+    if active != "ollama":
         raise ValueError(
-            "Configuration value 'providers.active' must be one of: "
-            "ollama, anthropic, openai, gateway."
+            "Configuration value 'providers.active' is supported only as "
+            "'ollama' in this release."
         )
 
     ollama = _mapping(_get(providers, "ollama", "providers"), "providers.ollama")
@@ -392,19 +392,19 @@ def load_config(path: str | Path = "config/config.yaml") -> Config:
     )
     allow_external = external_policy.get("allow_external_target_data", False)
     if not isinstance(allow_external, bool):
-        raise ValueError(
+        raise ValueError(  # noqa: TRY004
             "Configuration value "
             "'external_data_policy.allow_external_target_data' must be boolean."
         )
     explicit_consent = external_policy.get("explicit_operator_consent", False)
     if not isinstance(explicit_consent, bool):
-        raise ValueError(
+        raise ValueError(  # noqa: TRY004
             "Configuration value "
             "'external_data_policy.explicit_operator_consent' must be boolean."
         )
     allow_level_3_remote = external_policy.get("allow_level_3_remote", False)
     if not isinstance(allow_level_3_remote, bool):
-        raise ValueError(
+        raise ValueError(  # noqa: TRY004
             "Configuration value 'external_data_policy.allow_level_3_remote' "
             "must be boolean."
         )
@@ -479,14 +479,16 @@ def load_config(path: str | Path = "config/config.yaml") -> Config:
     )
     foreign_keys = sqlite.get("enable_foreign_keys", True)
     if not isinstance(foreign_keys, bool):
-        raise ValueError(
+        raise ValueError(  # noqa: TRY004
             "Configuration value 'database.sqlite.enable_foreign_keys' must be boolean."
         )
 
     memory = _mapping(root.get("memory", {}), "memory")
     memory_enabled = memory.get("enabled", False)
     if not isinstance(memory_enabled, bool):
-        raise ValueError("Configuration value 'memory.enabled' must be boolean.")
+        raise ValueError(  # noqa: TRY004
+            "Configuration value 'memory.enabled' must be boolean."
+        )
     memory_backend = str(memory.get("backend", "chromadb")).strip().lower()
     if memory_backend != "chromadb":
         raise ValueError("Configuration value 'memory.backend' must be 'chromadb'.")
@@ -545,7 +547,7 @@ def load_config(path: str | Path = "config/config.yaml") -> Config:
         )
     include_unverified = retrieval.get("include_unverified", False)
     if not isinstance(include_unverified, bool):
-        raise ValueError(
+        raise ValueError(  # noqa: TRY004
             "Configuration value 'memory.retrieval.include_unverified' must be boolean."
         )
 

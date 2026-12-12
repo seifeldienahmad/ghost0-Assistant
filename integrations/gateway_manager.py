@@ -119,7 +119,7 @@ class GatewayManager:
             env = self._gateway_environment()
             self._install_and_build(npm, env)
             try:
-                self._diagnostic_file = tempfile.TemporaryFile(mode="w+b")
+                self._diagnostic_file = tempfile.TemporaryFile(mode="w+b")  # noqa: SIM115
                 self._process = subprocess.Popen(
                     [npm, "run", "start:gateway", "--silent"],
                     cwd=self.integration,
@@ -338,6 +338,23 @@ class GatewayManager:
         strict_env["npm_config_strict_allow_scripts"] = "true"
         strict_env["npm_config_ignore_scripts"] = "false"
         dependency_fingerprint = self._dependency_fingerprint()
+        existing_build_is_valid = self._validate_build_output(dependency_fingerprint)
+        if existing_build_is_valid:
+            dep_valid = self._dependencies_valid(dependency_fingerprint)
+            if dep_valid:
+                return
+        if not existing_build_is_valid and self._build_manifest_path().is_file():
+            raise GatewayStartupError(
+                "Gateway build output integrity validation failed."
+            )
+        dist_root = self.integration / "apps" / "gateway" / "dist"
+        if dist_root.is_dir() and any(
+            path.is_file() and path.suffix in {".js", ".mjs", ".cjs"}
+            for path in dist_root.rglob("*")
+        ):
+            raise GatewayStartupError(
+                "Gateway build output exists without an integrity manifest."
+            )
         dep_valid = self._dependencies_valid(dependency_fingerprint)
         if not dep_valid:
             result = subprocess.run(
@@ -390,6 +407,100 @@ class GatewayManager:
                 )
             build_fingerprint = self._build_fingerprint(dependency_fingerprint)
             self._write_state_marker("build", build_fingerprint)
+            self._write_build_manifest(build_fingerprint)
+
+    def _build_manifest_path(self) -> Path:
+        return self.data_dir / ".gateway-build-manifest.json"
+
+    def _write_build_manifest(self, build_fingerprint: str) -> None:
+        manifest = self._build_output_manifest()
+        marker = self._build_manifest_path()
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        if marker.is_symlink():
+            raise GatewayStartupError(
+                "Refusing to use a symlinked Gateway build manifest."
+            )
+        payload = {
+            "fingerprint": build_fingerprint,
+            "files": manifest,
+        }
+        fd, temp_name = tempfile.mkstemp(
+            prefix=".gateway-build-manifest.",
+            suffix=".tmp",
+            dir=marker.parent,
+        )
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as temp:
+                json.dump(payload, temp, sort_keys=True)
+                temp.flush()
+                os.fsync(temp.fileno())
+            os.replace(temp_name, marker)
+            os.chmod(marker, 0o600)
+        except Exception:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
+            raise
+
+    def _read_build_manifest(self) -> dict[str, object] | None:
+        marker = self._build_manifest_path()
+        if marker.is_symlink() or not marker.is_file():
+            return None
+        try:
+            data = json.loads(marker.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        fingerprint = data.get("fingerprint")
+        files = data.get("files")
+        if not isinstance(fingerprint, str) or not isinstance(files, dict):
+            return None
+        if any(
+            not isinstance(name, str) or not isinstance(digest, str)
+            for name, digest in files.items()
+        ):
+            return None
+        return data
+
+    def _build_output_manifest(self) -> dict[str, str]:
+        dist_root = self.integration / "apps" / "gateway" / "dist"
+        manifest: dict[str, str] = {}
+        if not dist_root.is_dir():
+            return manifest
+        for path in sorted(dist_root.rglob("*"), key=lambda item: str(item)):
+            if not path.is_file():
+                continue
+            if path.suffix not in {".js", ".mjs", ".cjs"}:
+                continue
+            relative = path.relative_to(self.integration).as_posix()
+            manifest[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+        return manifest
+
+    def _validate_build_output(
+        self,
+        dependency_fingerprint: str,
+    ) -> bool:
+        manifest = self._read_build_manifest()
+        if manifest is None:
+            return False
+        files = manifest.get("files")
+        fingerprint = manifest.get("fingerprint")
+        if not isinstance(files, dict) or not isinstance(fingerprint, str):
+            return False
+        if fingerprint != self._build_fingerprint(dependency_fingerprint):
+            return False
+        current = self._build_output_manifest()
+        if current != files:
+            return False
+        dist_entry = self.integration / "apps" / "gateway" / "dist" / "index.js"
+        return dist_entry.is_file()
 
     def _fingerprint_files(self, paths: list[Path]) -> str:
         digest = hashlib.sha256()
@@ -426,11 +537,17 @@ class GatewayManager:
             self.integration / "apps" / "gateway" / "package.json",
             self.integration / "apps" / "gateway" / "tsconfig.json",
             self.integration / "apps" / "gateway" / "drizzle.config.ts",
-            self.integration / "apps" / "gateway" / "dist" / "index.js",
         ]
         source_root = self.integration / "apps" / "gateway" / "src"
         if source_root.is_dir():
             paths.extend(path for path in source_root.rglob("*") if path.is_file())
+        dist_root = self.integration / "apps" / "gateway" / "dist"
+        if dist_root.is_dir():
+            paths.extend(
+                path
+                for path in dist_root.rglob("*")
+                if path.is_file() and path.suffix in {".js", ".mjs", ".cjs"}
+            )
         digest = hashlib.sha256(dependency_fingerprint.encode("ascii"))
         digest.update(self._fingerprint_files(paths).encode("ascii"))
         return digest.hexdigest()
@@ -445,9 +562,11 @@ class GatewayManager:
             return False
         if not (node_modules / ".package-lock.json").is_file():
             return False
-        if verify_marker:
-            if self._read_state_marker("dependencies") != dependency_fingerprint:
-                return False
+        if (
+            verify_marker
+            and self._read_state_marker("dependencies") != dependency_fingerprint
+        ):
+            return False
         lock_path = self.integration / "package-lock.json"
         if not lock_path.is_file():
             return False
@@ -609,7 +728,7 @@ class GatewayManager:
                     and data.get("object") == "list"
                     and isinstance(data.get("data"), list)
                 )
-        except Exception:
+        except (OSError, ValueError, UnicodeDecodeError):
             return False
 
     def _close_diagnostics(self) -> None:
@@ -657,5 +776,5 @@ class GatewayManager:
                     return None
                 data = json.loads(response.read().decode("utf-8"))
                 return data if isinstance(data, dict) else None
-        except Exception:
+        except (OSError, ValueError, UnicodeDecodeError):
             return None

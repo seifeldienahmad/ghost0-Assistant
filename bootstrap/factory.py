@@ -1,9 +1,5 @@
-from pathlib import Path
-
 from config import load_config
-import logging
 from evidence.collector import WebEvidenceCollector
-from integrations.gateway_manager import GatewayManager
 from memory.chroma_vector_store import ChromaVectorStore
 from memory.embeddings import OllamaEmbeddingProvider
 from memory.service import MemoryService
@@ -13,13 +9,9 @@ from persistence.sqlite_store import SQLiteStore
 from pipeline import Pipeline
 from prompt.builder import PromptBuilderService
 from prompt.loader import PromptLoader
-from providers.anthropic import AnthropicProvider
 from providers.ollama import OllamaProvider
-from providers.openai import GatewayProvider, OpenAIProvider
 from retrieval.web import WebResearch
 from security.external_data_policy import ExternalDataPolicyEngine
-
-logger = logging.getLogger(__name__)
 from tools import ToolRegistry
 
 
@@ -104,80 +96,6 @@ def build_pipeline(
             config.providers.ollama,
             external_data_policy=policy,
         )
-    elif active == "anthropic":
-        if config.providers.anthropic is None:
-            raise ValueError(
-                "Active provider 'anthropic' is missing 'providers.anthropic' "
-                "configuration."
-            )
-        provider = AnthropicProvider(
-            config.providers.anthropic,
-            external_data_policy=policy,
-            consent_store=store,
-        )
-    elif active == "openai":
-        if config.providers.openai is None:
-            raise ValueError(
-                "Active provider 'openai' is missing 'providers.openai' configuration."
-            )
-        provider = OpenAIProvider(
-            config.providers.openai,
-            external_data_policy=policy,
-            consent_store=store,
-        )
-    elif active == "gateway":
-        if config.providers.gateway is None:
-            raise ValueError(
-                "Active provider 'gateway' is missing 'providers.gateway' "
-                "configuration."
-            )
-        project_root = Path(__file__).resolve().parent.parent
-        manager = GatewayManager(
-            project_root,
-            port=config.providers.gateway.port,
-        )
-        manager.start()
-        try:
-            provider = GatewayProvider(
-                config.providers.gateway,
-                external_data_allowed=(
-                    getattr(
-                        external_policy,
-                        "allow_external_target_data",
-                        False,
-                    )
-                    and getattr(
-                        external_policy,
-                        "explicit_operator_consent",
-                        False,
-                    )
-                ),
-                manager=manager,
-                external_data_policy=policy,
-                consent_store=store,
-            )
-            prompt_loader = PromptLoader()
-            prompt_builder = PromptBuilderService(loader=prompt_loader)
-            research = WebResearch(external_data_policy=policy)
-            evidence_collector = WebEvidenceCollector(
-                research,
-                external_data_policy=policy,
-            )
-            return Pipeline(
-                evidence_collector=evidence_collector,
-                prompt_builder=prompt_builder,
-                provider=provider,
-                memory_service=memory_service,
-            )
-        except Exception:
-            try:
-                manager.close()
-            except Exception as cleanup_error:
-                logger.warning(
-                    "Gateway cleanup failed during pipeline initialization: %s",
-                    type(cleanup_error).__name__,
-                )
-            raise
     else:
         raise ValueError(f"Unsupported active provider '{active}'.")
     prompt_loader = PromptLoader()
