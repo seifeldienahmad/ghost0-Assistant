@@ -347,14 +347,6 @@ curl -sS -H 'Content-Type: application/json' \
   http://127.0.0.1:11434/api/chat
 ```
 
-The CLI requires a stable approval HMAC key in environments with durable
-SQLite approval storage:
-
-```bash
-export GHOST0_APPROVAL_HMAC_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
-python3 main.py
-```
-
 ## Known limitations
 
 - No Agentic Loop or autonomous tool selection.
