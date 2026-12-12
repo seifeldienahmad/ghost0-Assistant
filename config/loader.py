@@ -314,7 +314,7 @@ def load_config(path: str | Path = "config/config.yaml") -> Config:
         gateway_hostname = (parsed_gateway_url.hostname or "").lower()
         if (
             parsed_gateway_url.scheme != "http"
-            or gateway_hostname not in {"127.0.0.1", "localhost", "::1"}
+            or gateway_hostname != "127.0.0.1"
             or parsed_gateway_url.username
             or parsed_gateway_url.password
             or parsed_gateway_url.query

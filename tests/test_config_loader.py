@@ -246,6 +246,8 @@ def test_gateway_rejects_non_loopback_endpoint(tmp_path):
     [
         "http://127.0.0.1.evil.example/v1",
         "http://localhost.evil.example/v1",
+        "http://localhost:7373/v1",
+        "http://[::1]:7373/v1",
         "http://127.0.0.1:7374/v1",
         "http://127.0.0.1/v1?redirect=https://evil.example",
         "http://127.0.0.1:7373/evil",

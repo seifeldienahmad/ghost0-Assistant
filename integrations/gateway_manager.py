@@ -32,7 +32,7 @@ class GatewayState(StrEnum):
 
 
 class GatewayManager:
-    EXPECTED_COMMIT = "6dcf4b6c349050a0255e7225d428b12e0e2a6a69"
+    EXPECTED_COMMIT = "573b802a2ae48541492ab508c3ba51c70ef3059d"
     MINIMUM_NODE_VERSION = (22, 19, 0)
     MINIMUM_NPM_VERSION = (12, 2, 2)
     _PROCESS_ENV_ALLOWLIST = (
@@ -245,6 +245,55 @@ class GatewayManager:
             raise GatewayStartupError(
                 "The local gateway submodule version does not match the "
                 "approved integration commit."
+            )
+        status_result = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(self.integration),
+                "status",
+                "--porcelain=v1",
+                "--untracked-files=no",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if status_result.returncode != 0:
+            raise GatewayStartupError(
+                "Could not verify the local gateway submodule working tree."
+            )
+        if status_result.stdout.strip():
+            raise GatewayStartupError(
+                "The gateway submodule has tracked modifications or staged changes "
+                "and must match the approved commit exactly."
+            )
+        untracked_result = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(self.integration),
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "--",
+                "apps/gateway/src",
+                "apps/gateway/dist",
+                "package.json",
+                "package-lock.json",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if untracked_result.returncode != 0:
+            raise GatewayStartupError(
+                "Could not verify untracked Gateway integration files."
+            )
+        if untracked_result.stdout.strip():
+            raise GatewayStartupError(
+                "The gateway submodule contains untracked executable or source "
+                "files in the approved integration paths."
             )
 
     @staticmethod
@@ -562,54 +611,6 @@ class GatewayManager:
                 )
         except Exception:
             return False
-
-    def _update_ghost_env(self, key: str) -> None:
-        env_path = self.project_root / ".env"
-        if env_path.is_symlink():
-            raise GatewayStartupError(
-                "Refusing to update a symlinked Ghost0 .env file."
-            )
-        original = env_path.read_text(encoding="utf-8") if env_path.exists() else ""
-        lines = original.splitlines()
-        updated = False
-        for index, line in enumerate(lines):
-            if re.match(r"^\s*GHOST0_LLM_GATEWAY_API_KEY\s*=", line):
-                existing = line.split("=", 1)[1].strip().strip("\"'")
-                if existing == key:
-                    updated = True
-                    break
-                # This variable is exclusively the Gateway credential. Once
-                # the live Gateway has authenticated the discovered key, update
-                # a stale value so Ghost0 does not retain unusable credentials.
-                lines[index] = f"GHOST0_LLM_GATEWAY_API_KEY={key}"
-                updated = True
-                break
-        if not updated:
-            lines.append(f"GHOST0_LLM_GATEWAY_API_KEY={key}")
-        content = "\n".join(lines).rstrip() + "\n"
-        import tempfile
-
-        fd, temp_name = tempfile.mkstemp(
-            prefix=f".{env_path.name}.", suffix=".tmp", dir=env_path.parent
-        )
-        try:
-            os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as temp:
-                temp.write(content)
-                temp.flush()
-                os.fsync(temp.fileno())
-            os.replace(temp_name, env_path)
-            os.chmod(env_path, 0o600)
-        except Exception:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-            try:
-                os.unlink(temp_name)
-            except OSError:
-                pass
-            raise
 
     def _close_diagnostics(self) -> None:
         if self._diagnostic_file is not None:

@@ -136,23 +136,6 @@ def test_gateway_dependency_install_and_build_receive_only_sanitized_env(
     assert all("OPENAI_API_KEY" not in call[1]["env"] for call in calls)
 
 
-def test_gateway_env_update_is_atomic_and_preserves_other_variables(tmp_path):
-    manager = GatewayManager(tmp_path)
-    env_path = tmp_path / ".env"
-    env_path.write_text(
-        "OTHER=value\nGHOST0_LLM_GATEWAY_API_KEY=old-placeholder\n",
-        encoding="utf-8",
-    )
-    key = "fgk-master-" + ("a" * 32)
-
-    manager._update_ghost_env(key)
-
-    content = env_path.read_text(encoding="utf-8")
-    assert "OTHER=value" in content
-    assert f"GHOST0_LLM_GATEWAY_API_KEY={key}" in content
-    assert oct(env_path.stat().st_mode & 0o777) == "0o600"
-
-
 def test_gateway_existing_listener_is_never_reused(
     monkeypatch,
     tmp_path,
@@ -333,8 +316,60 @@ def test_gateway_external_egress_is_denied_by_default(monkeypatch):
 
 def test_gateway_exact_commit_pin_is_current():
     assert GatewayManager.EXPECTED_COMMIT == (
-        "6dcf4b6c349050a0255e7225d428b12e0e2a6a69"
+        "573b802a2ae48541492ab508c3ba51c70ef3059d"
     )
+
+
+def test_gateway_validate_version_rejects_tracked_modifications(monkeypatch, tmp_path):
+    project_root, integration = _gateway_project(tmp_path)
+    manager = GatewayManager(project_root)
+
+    def fake_run(args, **kwargs):
+        if "rev-parse" in args:
+            return SimpleNamespace(
+                stdout=manager.EXPECTED_COMMIT + "\n",
+                stderr="",
+                returncode=0,
+            )
+        if "status" in args:
+            return SimpleNamespace(
+                stdout=" M apps/gateway/src/index.ts\n",
+                stderr="",
+                returncode=0,
+            )
+        return SimpleNamespace(stdout="", stderr="", returncode=0)
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+
+    with pytest.raises(GatewayStartupError, match="tracked modifications"):
+        manager._validate_version()
+
+
+def test_gateway_validate_version_rejects_untracked_source(monkeypatch, tmp_path):
+    project_root, integration = _gateway_project(tmp_path)
+    manager = GatewayManager(project_root)
+
+    def fake_run(args, **kwargs):
+        if "rev-parse" in args:
+            return SimpleNamespace(
+                stdout=manager.EXPECTED_COMMIT + "\n",
+                stderr="",
+                returncode=0,
+            )
+        if "status" in args:
+            return SimpleNamespace(stdout="", stderr="", returncode=0)
+        if "ls-files" in args:
+            return SimpleNamespace(
+                stdout="apps/gateway/src/unexpected.ts\n",
+                stderr="",
+                returncode=0,
+            )
+        return SimpleNamespace(stdout="", stderr="", returncode=0)
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+
+    with pytest.raises(GatewayStartupError, match="untracked executable or source"):
+        manager._validate_version()
 
 
 def test_gateway_health_requires_exact_ready_contract(monkeypatch, tmp_path):
