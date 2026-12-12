@@ -127,19 +127,62 @@ Core runtime dependencies are HTTPX, PyYAML, JSON Schema, python-dotenv,
 ChromaDB, and DDGS. Anthropic and OpenAI SDKs are not needed by Ollama-only
 runtime operation and are not installed in core runtime requirements.
 
-Approval replay protection requires a stable HMAC key when SQLite persistent
-approval storage is used:
-
-```bash
-export GHOST0_APPROVAL_HMAC_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
-```
-
 For a persistent local environment, copy `.env.example` to `.env`, set that key,
 and restrict file permissions:
 
 ```bash
 cp .env.example .env
 chmod 600 .env
+```
+Approval replay protection requires a stable HMAC key when SQLite persistent
+approval storage is used:
+
+```bash
+python3 - <<'PY'
+from pathlib import Path
+import os
+import secrets
+
+env_file = Path(".env")
+template = Path(".env.example")
+
+if env_file.exists():
+    lines = env_file.read_text(encoding="utf-8").splitlines()
+else:
+    lines = (
+        template.read_text(encoding="utf-8").splitlines()
+        if template.exists()
+        else []
+    )
+
+key_name = "GHOST0_APPROVAL_HMAC_KEY"
+existing = [
+    line.split("=", 1)[1].strip()
+    for line in lines
+    if line.strip().startswith(key_name + "=")
+]
+
+if any(existing):
+    raise SystemExit("An HMAC key already exists. Refusing to rotate it.")
+
+new_key = secrets.token_hex(32)
+updated = False
+
+for index, line in enumerate(lines):
+    if line.strip().startswith(key_name + "="):
+        lines[index] = f"{key_name}={new_key}"
+        updated = True
+        break
+
+if not updated:
+    lines.append(f"{key_name}={new_key}")
+
+env_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+os.chmod(env_file, 0o600)
+
+print("HMAC key generated and saved to .env")
+print("Permissions: 600")
+PY
 ```
 
 Never commit a real HMAC key or credential.
