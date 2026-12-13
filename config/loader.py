@@ -12,6 +12,7 @@ from .models import (
     AnthropicConfig,
     Config,
     DatabaseConfig,
+    ExecutionConfig,
     ExternalDataPolicy,
     GatewayConfig,
     MemoryChromaConfig,
@@ -169,6 +170,16 @@ def load_config(path: str | Path = "config/config.yaml") -> Config:
         raise ValueError(f"Invalid YAML configuration in {config_path}.") from None
 
     root = _mapping(data, "root")
+    execution = _mapping(root.get("execution", {}), "execution")
+    workspace_root_text = _optional_string(
+        execution,
+        "workspace_root",
+        "execution",
+        "~/.local/share/ghost0/workspace",
+    )
+    workspace_root = Path(workspace_root_text or "").expanduser()
+    if not workspace_root.is_absolute():
+        workspace_root = _PROJECT_ROOT / workspace_root
     providers = _mapping(_get(root, "providers", "root"), "providers")
     active = str(providers.get("active", "ollama")).strip().lower()
     if active != "ollama":
@@ -560,6 +571,7 @@ def load_config(path: str | Path = "config/config.yaml") -> Config:
             gateway=gateway_config,
         ),
         external_data_policy=external_policy_config,
+        execution=ExecutionConfig(workspace_root=workspace_root),
         database=DatabaseConfig(
             backend=database_backend,
             sqlite=SQLiteDatabaseConfig(

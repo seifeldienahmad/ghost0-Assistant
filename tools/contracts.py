@@ -6,8 +6,13 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any, Protocol
 from uuid import uuid4
-from security.classification import DataClassification, deserialize_classification
-from security.classification import ClassificationEngine, combine_classifications
+
+from security.classification import (
+    ClassificationEngine,
+    DataClassification,
+    combine_classifications,
+    deserialize_classification,
+)
 
 
 class ToolRisk(StrEnum):
@@ -74,6 +79,7 @@ class Tool(Protocol):
 class ToolRequest:
     name: str
     arguments: Mapping[str, Any]
+    audit_metadata: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +149,7 @@ class ExecutionRecord:
     parameter_fingerprint: str | None
     scope_targets: tuple[str, ...] = ()
     classification: DataClassification = DataClassification.UNKNOWN
+    audit_metadata: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         existing = deserialize_classification(self.classification)

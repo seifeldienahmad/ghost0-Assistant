@@ -5,24 +5,35 @@ controlled security-assistance workflows. It combines Ollama text generation,
 SQLite session persistence, evidence collection, memory lifecycle management,
 governed tool execution, and outbound security controls.
 
-Ghost0 is not an autonomous agent. It does not select or execute tools
-autonomously, run an agent loop, crawl the web, learn from conversations
-automatically, or provide exploit or shell-execution features.
+Ghost0 includes an initial bounded Agent Core and a controlled, native
+OS-command execution path. It does not provide unrestricted unattended
+execution, automatic learning, screen observation, or automatic engagement
+scope discovery.
 
 ## Project overview
 
-The current product is an interactive, local-first assistant:
+The current product is an interactive, local-first assistant with a bounded
+security-task workflow:
 
 - The Ollama provider is the only selectable runtime provider.
 - Conversations and evidence can be persisted in SQLite.
 - Memory is optional and can be enabled for approved, context-isolated retrieval.
 - Tool contracts and execution remain controlled by scope, permissions,
   approvals, timeouts, audit, and output validation.
+- The Agent Core accepts structured proposals and sends them through the
+  command policy and Tool Executor; model output never invokes a process
+  directly.
+- Host tools are discovered from the local system. Standalone commands use
+  argument arrays; supported chains are parsed and executed without
+  `shell=True`.
+- Manual Mode is available. Auto Mode is deliberately unavailable until
+  trusted, bounded grant issuance and revocation exist. Monitor Mode produces
+  recommendations only and does not observe the screen.
 - Anthropic, OpenAI, and Gateway source implementations remain deferred and
   unavailable through active runtime configuration.
 
-The next planned phase is a controlled Agentic Loop and learning foundation.
-Those capabilities are explicitly not implemented in this repository.
+Automatic Bug Bounty scope extraction, privilege elevation, and persistent
+Agent Task recovery remain deferred.
 
 ## Current architecture
 
@@ -34,6 +45,14 @@ CLI
      -> Prompt Builder
      -> Ollama Provider
   -> SQLite Persistence
+
+Agent Task (manual approval)
+  -> Structured Planner
+  -> Command Proposal
+  -> Target / Impact / Linux Privilege Policy
+  -> Tool Executor and Approval Lifecycle
+  -> Controlled Host Process
+  -> Untrusted Result Observation
 
 Tool Request
   -> Registry
@@ -62,7 +81,11 @@ Optional Memory
 | Evidence collection | Implemented, with policy-controlled DDGS retrieval |
 | Deferred hosted providers | Source exists; unavailable by active configuration |
 | Gateway | Deferred; submodule preserved; no runtime activation |
-| Agentic Loop | Not implemented |
+| Bounded Agent Core | Implemented; task state is in-memory and task prompts do not include prior conversation turns |
+| Native OS command execution | Implemented behind a generic command capability and existing execution controls |
+| Target authorization | Implemented for conservative adapters; unsupported/ambiguous targets fail closed |
+| Auto Mode grants | Unavailable; CLI rejects Auto Mode until a trusted grant lifecycle exists |
+| Monitor Mode | Non-executing recommendations; no screen observation |
 | Learning/dataset/training pipeline | Not implemented |
 
 Major modules:
@@ -241,6 +264,33 @@ python3 main.py
 The CLI prompt is `0xdaphantom)`. Use `exit`, `quit`, or `kill` to stop.
 `Ctrl+C` interrupts input or an active stream.
 
+The initial Agent interface is:
+
+```text
+/agent manual <task>
+/agent monitor <task>
+```
+
+Manual Mode requests approval for command operations. Monitor Mode returns
+recommendations and never executes them. `/agent auto <task>` is rejected
+because Ghost0 does not yet have trusted bounded grant issuance, management,
+or revocation. External commands require an explicitly configured
+`EngagementScope`; the CLI does not infer a scope from the task or a program
+URL.
+
+Host command execution is limited to the configured workspace root:
+
+```yaml
+execution:
+  workspace_root: "~/.local/share/ghost0/workspace"
+```
+
+Set this to a user-controlled assessment workspace containing the files a
+tool is allowed to access. Working directories outside that resolved root
+are rejected. Ghost0 does not automatically elevate privileges; commands are
+rejected if the process has root/mixed identities or active capabilities, or
+if required Linux process-security metadata is unavailable.
+
 The Ollama request path uses the guarded HTTP transport, classification,
 execution trust, local/remote destination checks, redirects disabled, retries
 disabled in provider adapters, and exact request-body/destination validation
@@ -273,7 +323,36 @@ Tool execution requires:
 - Audit and secret redaction.
 
 The production tool registry is currently empty. No offensive tools are
-registered, and no provider-native tool calling or agent loop is exposed.
+registered individually: a single generic host-command capability serves
+discovered executables. The initial command adapters recognize explicit
+targets for selected network utilities; target-list files, proxy/routing
+overrides, ambiguous options, and unsupported target forms are rejected.
+Other executables require a direct explicit target binding that appears in
+the argument vector, are treated as unknown impact, and still require manual
+approval. This is conservative but is not a universal executable-argument
+parser or complete coverage of every target hidden inside arbitrary tools.
+
+Supported shell composition is implemented as an inspected sequence of
+argument-array process launches rather than through an unrestricted shell.
+Chains require approval of the complete canonical chain. High-impact and
+unknown-impact commands do not execute in Auto Mode; Auto Mode is currently
+unavailable altogether. Exploitation and vulnerability validation are not
+categorically prohibited, but every operation remains subject to target,
+impact, privilege, and approval policy.
+
+Linux privilege preflight checks real/effective/saved identities,
+supplementary groups, capability sets, the capability bounding set, and
+`NoNewPrivs` in `/proc/self/status`. Each child is launched with
+`setpriv --no-new-privs`. There is no separate elevation approval/enforcement
+path yet, so privilege-launching commands and explicit elevation requests
+fail closed.
+
+Agent Tasks belong to one in-memory session and engagement scope. They are
+not persisted or recoverable after process restart. The planner receives the
+explicit task, execution history, and untrusted tool/discovery observations;
+it does not receive prior conversation turns or silently inherit conversation
+context. Tool output and discovered documentation are evidence, not policy.
+Screen observation and automatic scope extraction are not implemented.
 
 Evidence and memory content are untrusted context. Evidence provenance is
 preserved in records and memory provenance is evidence-linked where applicable.

@@ -25,6 +25,27 @@ def test_default_config_loads_outside_repository(monkeypatch, tmp_path):
     assert config.memory.enabled is False
     assert config.memory.backend == "chromadb"
     assert config.memory.embeddings.provider == "ollama"
+    assert config.execution.workspace_root == (
+        Path.home() / ".local" / "share" / "ghost0" / "workspace"
+    )
+
+
+def test_execution_workspace_path_is_expanded_and_configurable(tmp_path):
+    path = _write_config(
+        tmp_path / "config.yaml",
+        "providers:\n"
+        "  ollama:\n"
+        "    host: http://localhost:11434\n"
+        "    models:\n"
+        "      chat: model\n"
+        "      summarizer: model\n"
+        "execution:\n"
+        f"  workspace_root: {str(tmp_path / 'assessment-workspace')!r}\n",
+    )
+
+    config = load_config(path)
+
+    assert config.execution.workspace_root == tmp_path / "assessment-workspace"
 
 
 def test_missing_required_field_has_path_in_error(tmp_path):

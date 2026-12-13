@@ -14,6 +14,7 @@ _MIGRATIONS = (
     (6, "006_classification_trust.sql"),
     (7, "007_classification_history.sql"),
     (8, "008_evidence_status.sql"),
+    (9, "009_execution_audit_metadata.sql"),
 )
 
 

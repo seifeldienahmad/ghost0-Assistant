@@ -1,9 +1,11 @@
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 # ----------------------------
 # Models
 # ----------------------------
+
 
 @dataclass(slots=True)
 class OllamaModelsConfig:
@@ -77,6 +79,15 @@ class DatabaseConfig:
 
 
 @dataclass(slots=True)
+class ExecutionConfig:
+    workspace_root: Path = field(
+        default_factory=lambda: (
+            Path.home() / ".local" / "share" / "ghost0" / "workspace"
+        )
+    )
+
+
+@dataclass(slots=True)
 class MemoryChromaConfig:
     persist_directory: str = "data/memory/chroma"
     collection_name: str = "ghost0_memories"
@@ -118,6 +129,5 @@ class Config:
     providers: ProvidersConfig
     database: DatabaseConfig = field(default_factory=DatabaseConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
-    external_data_policy: ExternalDataPolicy = field(
-        default_factory=ExternalDataPolicy
-    )
+    external_data_policy: ExternalDataPolicy = field(default_factory=ExternalDataPolicy)
+    execution: ExecutionConfig = field(default_factory=ExecutionConfig)

@@ -20,6 +20,7 @@ from persistence.serializers import (
 from security.egress_consent import validate_operator_approval
 from security.execution_trust import _authorization_after_consumption
 from security.secret_detection import contains_sensitive_material
+from tools.audit_metadata import MAX_AUDIT_METADATA_BYTES, validate_audit_metadata
 from tools.contracts import (
     ExecutionRecord,
     ExecutionStatus,
@@ -562,6 +563,12 @@ class SQLiteStore:
         self._touch_session(session_id)
 
     def persist_audit_record(self, record: ExecutionRecord) -> None:
+        try:
+            audit_metadata = validate_audit_metadata(record.audit_metadata)
+        except (TypeError, ValueError, RecursionError):
+            raise PersistenceError(
+                "Audit metadata is invalid or contains sensitive material."
+            ) from None
         if contains_sensitive_material(
             {
                 "output": record.output,
@@ -578,8 +585,9 @@ class SQLiteStore:
                     execution_id, session_id, tool_name, action, target,
                     scope_id, status, permission_decision, approval_reference,
                     started_at, completed_at, output_json, error, provenance,
-                    parameter_fingerprint, scope_targets_json, classification
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    parameter_fingerprint, scope_targets_json, classification,
+                    audit_metadata_json
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record.execution_id,
@@ -603,6 +611,7 @@ class SQLiteStore:
                     record.parameter_fingerprint,
                     json_to_text(list(record.scope_targets)),
                     record.classification.value,
+                    json_to_text(audit_metadata),
                 ),
             )
         except sqlite3.Error as error:
@@ -611,6 +620,12 @@ class SQLiteStore:
             ) from None
 
     def update_audit_record(self, record: ExecutionRecord) -> None:
+        try:
+            audit_metadata = validate_audit_metadata(record.audit_metadata)
+        except (TypeError, ValueError, RecursionError):
+            raise PersistenceError(
+                "Audit metadata is invalid or contains sensitive material."
+            ) from None
         self._ensure_audit_session(record.session_id)
         try:
             cursor = self._connection.execute(
@@ -621,7 +636,7 @@ class SQLiteStore:
                     approval_reference = ?, started_at = ?, completed_at = ?,
                     output_json = ?, error = ?, provenance = ?,
                     parameter_fingerprint = ?, scope_targets_json = ?
-                    , classification = ?
+                    , classification = ?, audit_metadata_json = ?
                 WHERE execution_id = ?
                 """,
                 (
@@ -645,6 +660,7 @@ class SQLiteStore:
                     record.parameter_fingerprint,
                     json_to_text(list(record.scope_targets)),
                     record.classification.value,
+                    json_to_text(audit_metadata),
                     record.execution_id,
                 ),
             )
@@ -708,6 +724,20 @@ class SQLiteStore:
             if row["output_json"] is not None
             else None
         )
+        try:
+            audit_metadata_text = row["audit_metadata_json"]
+            if (
+                not isinstance(audit_metadata_text, str)
+                or len(audit_metadata_text.encode("utf-8")) > MAX_AUDIT_METADATA_BYTES
+            ):
+                raise ValueError("Stored audit metadata exceeds the size limit.")
+            audit_metadata = validate_audit_metadata(
+                json_from_text(audit_metadata_text)
+            )
+        except (TypeError, ValueError, RecursionError, UnicodeEncodeError) as error:
+            raise PersistenceError(
+                "Stored audit metadata is invalid or contains sensitive material."
+            ) from error
         return ExecutionRecord(
             execution_id=row["execution_id"],
             session_id=row["session_id"],
@@ -727,4 +757,5 @@ class SQLiteStore:
             provenance=row["provenance"],
             parameter_fingerprint=row["parameter_fingerprint"],
             scope_targets=tuple(json_from_text(row["scope_targets_json"])),
+            audit_metadata=audit_metadata or None,
         )

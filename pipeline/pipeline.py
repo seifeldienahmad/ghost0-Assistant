@@ -23,6 +23,10 @@ class Pipeline:
         self._provider = provider
         self._memory_service = memory_service
 
+    @property
+    def provider(self) -> Provider:
+        return self._provider
+
     def run(
         self,
         conversation: Conversation,

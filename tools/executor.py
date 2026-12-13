@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import math
 import hashlib
 import hmac
+import json
+import math
 import os
 from collections.abc import Mapping
 from copy import deepcopy
@@ -15,6 +15,7 @@ from typing import Any
 from uuid import uuid4
 
 from .audit import ExecutionAuditLog
+from .audit_metadata import validate_audit_metadata
 from .contracts import (
     ApprovalRequest,
     EngagementScope,
@@ -87,6 +88,28 @@ class ToolExecutor:
             raise ValueError("Approval HMAC key must contain at least 32 bytes.")
         self._hmac_key = hmac_key
 
+    def fingerprint(
+        self,
+        request: ToolRequest,
+        context: ExecutionContext,
+    ) -> str:
+        if not isinstance(request, ToolRequest) or not isinstance(
+            context, ExecutionContext
+        ):
+            raise TypeError("Tool request or execution context is invalid.")
+        registration = self._registry.get(request.name)
+        arguments = _copy_json_value(request.arguments)
+        if not isinstance(arguments, dict) or next(
+            registration.input_validator.iter_errors(arguments), None
+        ):
+            raise ValueError("Tool arguments do not match the registered schema.")
+        return operation_fingerprint(
+            registration.contract,
+            arguments,
+            context,
+            hmac_key=self._hmac_key,
+        )
+
     async def execute(
         self,
         request: ToolRequest,
@@ -139,6 +162,22 @@ class ToolExecutor:
         execution_id = uuid4().hex
         target_parameter = contract.authorization.target_parameter
         try:
+            audit_metadata = validate_audit_metadata(request.audit_metadata)
+        except (TypeError, ValueError, RecursionError):
+            return self._record_immediate(
+                execution_id=execution_id,
+                session_id=context.session_id,
+                tool_name=name,
+                action=contract.action,
+                target=self._target_from_request(request),
+                scope_id=self._scope_id(context),
+                scope_targets=self._scope_targets(context),
+                decision=PermissionDecision.INVALID,
+                status=ExecutionStatus.INVALID,
+                started_at=started_at,
+                error="Audit metadata is invalid or contains sensitive material.",
+            )
+        try:
             arguments = _copy_json_value(request.arguments)
         except (TypeError, ValueError, RecursionError):
             return self._record_immediate(
@@ -170,22 +209,23 @@ class ToolExecutor:
                 error="Tool arguments must be a JSON object.",
             )
 
-        if target_parameter is not None:
-            if _is_missing_target(arguments, target_parameter):
-                return self._record_immediate(
-                    execution_id=execution_id,
-                    session_id=context.session_id,
-                    tool_name=name,
-                    action=contract.action,
-                    target=None,
-                    scope_id=self._scope_id(context),
-                    scope_targets=self._scope_targets(context),
-                    decision=PermissionDecision.CLARIFICATION_REQUIRED,
-                    status=ExecutionStatus.CLARIFICATION_REQUIRED,
-                    started_at=started_at,
-                    error=None,
-                    clarification="Specify one exact target from the engagement scope.",
-                )
+        if target_parameter is not None and _is_missing_target(
+            arguments, target_parameter
+        ):
+            return self._record_immediate(
+                execution_id=execution_id,
+                session_id=context.session_id,
+                tool_name=name,
+                action=contract.action,
+                target=None,
+                scope_id=self._scope_id(context),
+                scope_targets=self._scope_targets(context),
+                decision=PermissionDecision.CLARIFICATION_REQUIRED,
+                status=ExecutionStatus.CLARIFICATION_REQUIRED,
+                started_at=started_at,
+                error=None,
+                clarification="Specify one exact target from the engagement scope.",
+            )
 
         if next(registration.input_validator.iter_errors(arguments), None):
             return self._record_immediate(
@@ -278,6 +318,7 @@ class ToolExecutor:
                 provenance=f"registered-tool:{name}",
                 parameter_fingerprint=evaluation.operation_fingerprint,
                 scope_targets=evaluation.scope_targets,
+                audit_metadata=audit_metadata,
             )
             self.audit_log.append(record)
             self._pending[approval_request.approval_id] = _PendingExecution(
@@ -297,15 +338,13 @@ class ToolExecutor:
                         action=contract.action,
                         target=target,
                         scope_id=evaluation.scope_id,
-                        operation_fingerprint=(
-                            evaluation.operation_fingerprint or ""
-                        ),
+                        operation_fingerprint=(evaluation.operation_fingerprint or ""),
                         arguments_digest=self._arguments_digest(arguments),
                         created_at=approval_request.created_at,
                         expires_at=approval_request.expires_at,
                         limit=self._pending_approval_limit,
                     )
-                except Exception:
+                except Exception:  # noqa: BLE001 - fail closed if durable approval recording fails
                     del self._pending[approval_request.approval_id]
                     record = self.audit_log.update(
                         execution_id,
@@ -337,6 +376,7 @@ class ToolExecutor:
             provenance=f"registered-tool:{name}",
             parameter_fingerprint=evaluation.operation_fingerprint,
             scope_targets=evaluation.scope_targets,
+            audit_metadata=audit_metadata,
         )
         if evaluation.authorization_grant_id is not None:
             if self._store is not None:
@@ -405,7 +445,9 @@ class ToolExecutor:
                 contract,
                 pending.arguments,
                 context,
-                frozenset(self._consumed_grants) if self._store is None else frozenset(),
+                frozenset(self._consumed_grants)
+                if self._store is None
+                else frozenset(),
                 hmac_key=self._hmac_key,
             )
             if evaluation.decision in {
@@ -423,9 +465,7 @@ class ToolExecutor:
                     status=status,
                     completed_at=now,
                     error=(
-                        evaluation.reason
-                        if status is ExecutionStatus.INVALID
-                        else None
+                        evaluation.reason if status is ExecutionStatus.INVALID else None
                     ),
                 )
                 return ToolExecutionResult(
@@ -515,7 +555,7 @@ class ToolExecutor:
                 error="Tool execution exceeded its configured timeout.",
             )
             return ToolExecutionResult(record=updated)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - audit ordinary handler failures
             updated = self.audit_log.update(
                 record.execution_id,
                 status=ExecutionStatus.FAILED,
@@ -528,9 +568,8 @@ class ToolExecutor:
             output = _copy_json_value(raw_output)
         except (TypeError, ValueError, RecursionError):
             output = None
-        if (
-            not isinstance(output, dict)
-            or next(registration.output_validator.iter_errors(output), None)
+        if not isinstance(output, dict) or next(
+            registration.output_validator.iter_errors(output), None
         ):
             updated = self.audit_log.update(
                 record.execution_id,
@@ -544,12 +583,27 @@ class ToolExecutor:
             output,
             set(contract.sensitive_output_fields),
         )
+        timed_out = output.get("timed_out") is True
+        cancelled = output.get("cancelled") is True
         updated = self.audit_log.update(
             record.execution_id,
-            status=ExecutionStatus.SUCCEEDED,
+            status=(
+                ExecutionStatus.TIMED_OUT
+                if timed_out
+                else ExecutionStatus.CANCELLED
+                if cancelled
+                else ExecutionStatus.SUCCEEDED
+            ),
             completed_at=datetime.now(UTC),
             output=redacted_output,
             approval_reference=approval_id,
+            error=(
+                "Tool execution exceeded its configured timeout."
+                if timed_out
+                else "Tool execution was cancelled."
+                if cancelled
+                else None
+            ),
         )
         return ToolExecutionResult(record=updated)
 
@@ -564,11 +618,7 @@ class ToolExecutor:
         approval_id = uuid4().hex
         created_at = datetime.now(UTC)
         parameters = {
-            name: (
-                "[REDACTED]"
-                if name in contract.sensitive_parameters
-                else value
-            )
+            name: ("[REDACTED]" if name in contract.sensitive_parameters else value)
             for name, value in arguments.items()
         }
         immutable_parameters = _freeze_json_value(parameters)
@@ -700,8 +750,7 @@ class ToolExecutor:
         scope = context.engagement_scope
         return (
             scope.scope_id
-            if isinstance(scope, EngagementScope)
-            and isinstance(scope.scope_id, str)
+            if isinstance(scope, EngagementScope) and isinstance(scope.scope_id, str)
             else None
         )
 
@@ -719,10 +768,7 @@ def _copy_json_value(value: Any, depth: int = 0) -> Any:
     if isinstance(value, Mapping):
         if any(not isinstance(key, str) for key in value):
             raise TypeError("JSON object keys must be strings.")
-        return {
-            key: _copy_json_value(item, depth + 1)
-            for key, item in value.items()
-        }
+        return {key: _copy_json_value(item, depth + 1) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [_copy_json_value(item, depth + 1) for item in value]
     if value is None or isinstance(value, (str, bool, int)):

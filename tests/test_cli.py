@@ -2,7 +2,7 @@ import sys
 
 from core.interfaces import ProviderStreamEvent
 from core.models import Response
-from runner.cli import run_cli
+from runner.cli import _run_agent_command, run_cli
 
 
 class FakePipeline:
@@ -32,7 +32,7 @@ def test_cli_closes_pipeline_after_exit(monkeypatch):
     assert pipeline.closed
 
 
-def test_cli_reports_stream_failure_and_closes_pipeline(monkeypatch):
+def test_cli_reports_pipeline_failure_and_closes_pipeline(monkeypatch):
     output = CapturedOutput()
     errors = CapturedOutput()
     monkeypatch.setattr(sys, "stdout", output)
@@ -88,6 +88,15 @@ def test_cli_streams_completed_words_and_preserves_whitespace(monkeypatch):
     assert output.flushes >= 4
     assert pipeline.closed
     assert errors.content == ""
+
+
+def test_cli_keeps_auto_mode_unavailable_without_a_grant_lifecycle(monkeypatch):
+    errors = CapturedOutput()
+    monkeypatch.setattr(sys, "stderr", errors)
+
+    _run_agent_command(object(), "/agent auto run a scan")
+
+    assert "Auto Mode is unavailable" in errors.content
 
 
 def test_cli_reports_stream_failure_and_closes_pipeline(monkeypatch):

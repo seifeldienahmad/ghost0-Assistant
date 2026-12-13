@@ -1,3 +1,4 @@
+from agentic.agent import AgentCore, StructuredProviderPlanner
 from bootstrap import (
     build_memory_service,
     build_persistence_store,
@@ -7,7 +8,14 @@ from bootstrap import (
 from config import load_config
 from runner import run_cli
 from runner.session import Session
-from tools import ExecutionAuditLog, ToolExecutor
+from tools import (
+    CommandBackend,
+    CommandExecutor,
+    ExecutionAuditLog,
+    ExecutionMode,
+    ToolDiscovery,
+    ToolExecutor,
+)
 
 
 def main() -> None:
@@ -24,10 +32,26 @@ def main() -> None:
         approval_ttl_seconds=(config.external_data_policy.approval_ttl_seconds),
         pending_approval_limit=(config.external_data_policy.pending_approval_limit),
     )
+    command_executor = CommandExecutor(
+        registry,
+        tool_executor,
+        backend=CommandBackend(
+            allowed_working_root=config.execution.workspace_root,
+        ),
+        mode=ExecutionMode.MANUAL,
+        allow_bounded_auto=False,
+    )
+    agent_core = AgentCore(
+        StructuredProviderPlanner(pipeline.provider),
+        command_executor,
+        ToolDiscovery(command_executor.backend),
+    )
     session = Session(
         pipeline,
         tool_executor=tool_executor,
         store=store,
+        command_executor=command_executor,
+        agent_core=agent_core,
     )
     run_cli(pipeline, session=session, store=store)
 

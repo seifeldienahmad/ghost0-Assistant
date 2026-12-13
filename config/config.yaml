@@ -25,6 +25,9 @@ database:
     timeout: 30
     enable_foreign_keys: true
 
+execution:
+  workspace_root: "~/.local/share/ghost0/workspace"
+
 memory:
   enabled: false
   backend: chromadb

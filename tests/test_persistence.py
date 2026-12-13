@@ -30,7 +30,7 @@ def test_database_initializes_migrations_foreign_keys_and_reopens(tmp_path):
     version = store._connection.execute(
         "SELECT MAX(version) FROM schema_migrations"
     ).fetchone()[0]
-    assert version == 8
+    assert version == 9
     assert store._connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
     store.close()
 
@@ -63,7 +63,7 @@ def test_existing_database_is_migrated_without_losing_existing_rows(tmp_path):
         store._connection.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[
             0
         ]
-        == 8
+        == 9
     )
     store.close()
 
@@ -263,10 +263,14 @@ def test_evidence_and_audit_records_persist_separately(tmp_path):
         provenance="registered-tool:mock.inspect",
         parameter_fingerprint="fingerprint",
         scope_targets=("host-a",),
+        audit_metadata={
+            "proposal": {"commands": [{"executable": "printf", "arguments": ["ok"]}]}
+        },
     )
     store.persist_audit_record(record)
 
     assert store.get_audit_record("execution-1").output == {"result": "sanitized"}
+    assert store.get_audit_record("execution-1").audit_metadata == record.audit_metadata
     rows = store._connection.execute(
         "SELECT evidence_id, source, title, content, provenance_json "
         "FROM evidence_records"
@@ -310,4 +314,40 @@ def test_audit_log_retains_memory_lookup_and_persists_updates(tmp_path):
     persisted = store.get_audit_record("execution-2")
     assert persisted.status is ExecutionStatus.SUCCEEDED
     assert persisted.output == {"result": "ok"}
+    store.close()
+
+
+def test_stored_audit_metadata_is_revalidated_when_read(tmp_path):
+    store = SQLiteStore(tmp_path / "ghost0.db")
+    record = ExecutionRecord(
+        execution_id="execution-invalid-metadata",
+        session_id=None,
+        tool_name="mock.inspect",
+        action="inspect",
+        target=None,
+        scope_id=None,
+        status=ExecutionStatus.SUCCEEDED,
+        permission_decision=PermissionDecision.AUTHORIZED,
+        approval_reference=None,
+        started_at=datetime.now(UTC),
+        completed_at=datetime.now(UTC),
+        output=None,
+        error=None,
+        provenance="registered-tool:mock.inspect",
+        parameter_fingerprint="fingerprint",
+    )
+    store.persist_audit_record(record)
+    store._connection.execute(
+        "UPDATE tool_execution_records SET audit_metadata_json=? WHERE execution_id=?",
+        ('{"api_key":"do-not-store"}', record.execution_id),
+    )
+
+    with pytest.raises(PersistenceError, match="Stored audit metadata"):
+        store.get_audit_record(record.execution_id)
+    store._connection.execute(
+        "UPDATE tool_execution_records SET audit_metadata_json=? WHERE execution_id=?",
+        ('{"payload":"' + ("x" * 140_000) + '"}', record.execution_id),
+    )
+    with pytest.raises(PersistenceError, match="Stored audit metadata"):
+        store.get_audit_record(record.execution_id)
     store.close()

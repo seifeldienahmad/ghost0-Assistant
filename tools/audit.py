@@ -4,6 +4,7 @@ from copy import deepcopy
 from dataclasses import replace
 from typing import Any
 
+from .audit_metadata import validate_audit_metadata
 from .contracts import ExecutionRecord
 
 
@@ -13,11 +14,12 @@ class ExecutionAuditLog:
         self._repository = repository
         if repository is not None:
             for record in repository.list_audit_records():
-                self._records[record.execution_id] = deepcopy(record)
+                self._records[record.execution_id] = self._validated(record)
 
     def append(self, record: ExecutionRecord) -> None:
         if record.execution_id in self._records:
             raise ValueError("Execution audit ID already exists.")
+        record = self._validated(record)
         if self._repository is not None:
             self._repository.persist_audit_record(record)
         self._records[record.execution_id] = deepcopy(record)
@@ -26,7 +28,7 @@ class ExecutionAuditLog:
         record = self._records.get(execution_id)
         if record is None:
             raise KeyError("Execution audit record does not exist.")
-        updated = replace(record, **changes)
+        updated = self._validated(replace(record, **changes))
         if self._repository is not None:
             self._repository.update_audit_record(updated)
         self._records[execution_id] = deepcopy(updated)
@@ -45,3 +47,10 @@ class ExecutionAuditLog:
         if record is None:
             raise KeyError("Execution audit record does not exist.")
         return deepcopy(record)
+
+    @staticmethod
+    def _validated(record: ExecutionRecord) -> ExecutionRecord:
+        return replace(
+            record,
+            audit_metadata=validate_audit_metadata(record.audit_metadata) or None,
+        )

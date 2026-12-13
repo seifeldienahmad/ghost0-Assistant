@@ -3,6 +3,7 @@ from copy import deepcopy
 from dataclasses import replace
 from uuid import uuid4
 
+from agentic.agent import AgentCore, AgentStep
 from core.interfaces import ProviderResponseError, StreamEventType
 from core.models import (
     Conversation,
@@ -19,6 +20,7 @@ from security.classification import (
     DataClassification,
     combine_classifications,
 )
+from tools.command_execution import CommandExecutor, CommandProposal, ExecutionMode
 from tools.contracts import (
     ExecutionContext,
     ToolExecutionResult,
@@ -34,9 +36,13 @@ class Session:
         tool_executor: ToolExecutor | None = None,
         store: object | None = None,
         session_id: str | None = None,
+        command_executor: CommandExecutor | None = None,
+        agent_core: AgentCore | None = None,
     ) -> None:
         self._pipeline = pipeline
         self._tool_executor = tool_executor
+        self._command_executor = command_executor
+        self._agent_core = agent_core
         self._store = store
         self._session_id = session_id or uuid4().hex
         self._conversation = Conversation()
@@ -223,4 +229,71 @@ class Session:
             approval_id,
             approved,
             session_context,
+        )
+
+    async def propose_command(
+        self,
+        proposal: CommandProposal,
+        context: ExecutionContext,
+    ) -> ToolExecutionResult:
+        if self._command_executor is None:
+            raise RuntimeError("Host command execution is not configured.")
+        return await self._command_executor.propose(
+            proposal,
+            replace(context, session_id=self._session_id),
+        )
+
+    async def resolve_command_approval(
+        self,
+        approval_id: str,
+        approved: bool,
+        context: ExecutionContext,
+    ) -> ToolExecutionResult:
+        if self._command_executor is None:
+            raise RuntimeError("Host command execution is not configured.")
+        return await self._command_executor.resolve_approval(
+            approval_id,
+            approved,
+            replace(context, session_id=self._session_id),
+        )
+
+    async def start_agent_task(
+        self,
+        task: str,
+        context: ExecutionContext,
+        *,
+        mode: ExecutionMode = ExecutionMode.MANUAL,
+    ) -> AgentStep:
+        if self._agent_core is None:
+            raise RuntimeError("Agent Core is not configured for this session.")
+        return await self._agent_core.start(
+            task,
+            replace(context, session_id=self._session_id),
+            mode=mode,
+        )
+
+    async def approve_agent_task(
+        self,
+        task_id: str,
+        approved: bool,
+        context: ExecutionContext,
+    ) -> AgentStep:
+        if self._agent_core is None:
+            raise RuntimeError("Agent Core is not configured for this session.")
+        return await self._agent_core.approve(
+            task_id,
+            approved,
+            replace(context, session_id=self._session_id),
+        )
+
+    async def cancel_agent_task(
+        self,
+        task_id: str,
+        context: ExecutionContext,
+    ) -> AgentStep:
+        if self._agent_core is None:
+            raise RuntimeError("Agent Core is not configured for this session.")
+        return await self._agent_core.cancel(
+            task_id,
+            replace(context, session_id=self._session_id),
         )
